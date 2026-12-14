@@ -2,10 +2,6 @@ import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
-/// Quick Look's typed files: which flavor is handed over as "Clipboard.<ext>",
-/// in which order of preference, what keeps the text card or the picture, the
-/// file's name, bytes, permissions and cleanup, the fact line on the card and
-/// in the item's info, and a timing guard. Made-up copies only.
 @main enum TypedPreviewTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -27,7 +23,6 @@ import UniformTypeIdentifiers
     private static let yaml = Data("fixture: 1\n".utf8)
     private static let rtf = ClipboardWebCopies.rtf("ClipEdge fixture rich note")[0].data
     private static let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"24\"><rect width=\"40\" height=\"24\" fill=\"#F6C0A6\"/></svg>".utf8)
-    /// An SVG CoreSVG cannot draw: cut off before its closing tag.
     private static let truncated = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"24\"><rect width=\"40\" height=\"24\"/>".utf8)
     private static let words = Data("ClipEdge fixture words".utf8)
 
@@ -40,8 +35,6 @@ import UniformTypeIdentifiers
         timingChecks()
         print("PASS: \(assertions) typed-preview assertions; made-up copies")
     }
-
-    // MARK: Which flavor, if any
 
     private static func choiceChecks() {
         func choice(_ values: Values) -> String? { ClipboardTypedPreview.choice(for: entry(values))?.fileName }
@@ -80,8 +73,6 @@ import UniformTypeIdentifiers
         check(typed.type == .rtf && typed.ext == "rtf" && typed.formatName == "RTF" && typed.fact == "Quick Look shows its RTF format", "the choice names its flavor, extension and fact")
     }
 
-    // MARK: The derived file
-
     private static func fileChecks() throws {
         let materializer = ClipboardMaterializer(root: ClipboardMaterializer.defaultRoot.deletingLastPathComponent().appendingPathComponent("ClipEdge-typed-\(UUID().uuidString)"))
         defer { materializer.removeAll() }
@@ -111,7 +102,6 @@ import UniformTypeIdentifiers
         let flat = NSAttributedString(string: "ClipEdge fixture flat note").rtfd(from: NSRange(location: 0, length: 26), documentAttributes: [:])!
         check(name([(.rtfd, flat)]) == "Clipboard.txt", "RTFD alone keeps the text card: Quick Look has no single-file RTFD previewer")
 
-        // SVG is drawn by Quick Look's web renderer: it is handed over as pixels.
         let vector = entry([(type("public.svg-image"), svg)])
         check(vector.kind == .image, "an SVG is a picture")
         let pixels = try materializer.urls(for: vector)
@@ -119,7 +109,6 @@ import UniformTypeIdentifiers
         check(pixels[0].lastPathComponent == "Clipboard.png" && image != nil, "Quick Look gets Clipboard.png for an SVG, never the SVG itself")
         let svgFiles = (try? FileManager.default.contentsOfDirectory(atPath: pixels[0].deletingLastPathComponent().path)) ?? []
         check(!svgFiles.contains { $0.hasSuffix("svg") } && (image?.size.width ?? 0) >= 40, "no SVG file is written, and the pixels are at least the picture's size")
-        // An SVG CoreSVG cannot draw is never handed over as Clipboard.svg, which Quick Look would give its web renderer.
         for (label, bytes) in [("truncated", truncated), ("empty", Data())] {
             let broken = try materializer.urls(for: entry([(type("public.svg-image"), bytes)]))
             let files = (try? FileManager.default.contentsOfDirectory(atPath: broken[0].deletingLastPathComponent().path)) ?? []
@@ -129,7 +118,6 @@ import UniformTypeIdentifiers
         check(brokenBesideText[0].lastPathComponent == "Clipboard.txt", "a broken SVG beside text keeps the text card")
     }
 
-    /// ⌘O: Preview opens pictures and PDFs; everything else is its page of text, as before.
     private static func previewAppChecks() throws {
         let materializer = ClipboardMaterializer(root: ClipboardMaterializer.defaultRoot.deletingLastPathComponent().appendingPathComponent("ClipEdge-typed-page-\(UUID().uuidString)"))
         defer { materializer.removeAll() }
@@ -144,8 +132,6 @@ import UniformTypeIdentifiers
         let brokenPage = try materializer.urls(for: entry([(type("public.svg-image"), truncated)]), forPreviewApp: true)
         check(brokenPage[0].lastPathComponent == "Clipboard formats.pdf", "⌘O on a broken SVG opens its inventory as a page")
     }
-
-    // MARK: The fact line
 
     private static func factChecks() {
         let rich = entry([(.string, words), (.rtf, rtf)]), plain = entry([(.string, words)]), picture = entry([(.png, ClipboardWebCopies.picture.png)])
@@ -163,7 +149,6 @@ import UniformTypeIdentifiers
         check(rich.edgeText == rich.metadata.line, "the tile's own edge line stays the facts alone")
     }
 
-    /// The choice runs for every card shown and every item's info; it must stay cheap.
     private static func timingChecks() {
         let many = (0..<200).map { index -> ClipboardEntry in
             entry([(type("com.clipedge.fixture.format\(index)"), Data([1])), (.string, words), (.rtf, rtf), (type("public.json"), json)]

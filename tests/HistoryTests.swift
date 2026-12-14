@@ -1,4 +1,5 @@
 import AppKit
+import QuickLookUI
 
 @main enum HistoryTests {
     private static var assertions = 0
@@ -27,10 +28,8 @@ import AppKit
         rich.setData(Data("{\\rtf1\\ansi\\b Rich note}".utf8), forType: .rtf)
         board.writeObjects([rich]); _ = store.saveNow()
         store.cancelStaging()
-        // Newest first: rich note, two trips, the seeded note, then three pictures.
         check(store.entries.count == 7 && store.entries[0].title == "Rich note", "fixture has seven entries, newest first")
 
-        // The store: make current, and lend plain text for one paste.
         var staging: [String] = []
         store.onStagingChange = { staging.append(String(describing: $0).components(separatedBy: "(")[0]) }
         let room = store.entries[1], picture = store.entries[4]
@@ -73,7 +72,6 @@ import AppKit
         store.endPlainTextPaste()
         staging = []
 
-        // Delivery: bring the destination forward when needed, then Paste.
         var front: pid_t? = 500, posted: [pid_t] = [], failures = 0, now = 0.0
         var scheduled: [() -> Void] = []
         var environment = ClipboardPaster.Environment()
@@ -109,7 +107,6 @@ import AppKit
         check(board.data(forType: .rtf) != nil, "the full item returns after the plain paste")
         posted = []; failures = 0
 
-        // The history window.
         let panel = HistoryTestPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 440), styleMask: [], backing: .buffered, defer: true)
         let materializer = ClipboardMaterializer(root: ClipboardMaterializer.defaultRoot.deletingLastPathComponent().appendingPathComponent("ClipEdge-history-tests-\(UUID().uuidString)"))
         defer { materializer.removeAll() }
@@ -152,23 +149,30 @@ import AppKit
         check(!press(0, [], "a") && !press(51) && !press(51, .option) && !press(123, .shift) && !press(124, .command), "letters, ⌫, ⌥⌫ and modified arrows go to the search field")
         check(press(48, .shift) && typingInSearch && !history.isSending, "⇧Tab does not move the keyboard out of the search field")
 
-        // Typing searches; the newest match is selected as each letter lands.
         canvas.choose(store.entries[4].id)
         type("trip")
         let trips = store.entries.filter { $0.title.hasPrefix("Trip") }
         check(canvas.tiles.map(\.entry.id) == trips.map(\.id) && trips.count == 2, "typing shows only the matching entries")
-        check(history.selectedEntry === trips[0] && history.view.countText.hasPrefix("2 of \(store.entries.count) items"), "the newest match is selected and counted")
+        check(history.selectedEntry === trips[0] && history.view.countText.contains("2 of \(store.entries.count) items") && history.view.countText.contains("“trip”"), "the newest match is selected and counted beside the active query")
         check(!history.view.footer.hintText.lowercased().contains("esc"), "with a search the hint still explains no Esc")
-        press(125); check(history.selectedEntry === trips[1], "arrows move within the matches")
+        press(125); check(history.selectedEntry === trips[1], "Down moves within the matches")
+        press(126); check(history.selectedEntry === trips[0], "Up moves within the matches")
+        check(!press(124) && history.selectedEntry === trips[0], "with text in the search, Right goes to the search field and the selection stays")
+        press(125)
+        check(!press(123) && history.selectedEntry === trips[1], "with text in the search, Left goes to the search field and the selection stays")
         history.hotKeyPressed(); check(history.selectedEntry === trips[0], "the shortcut wraps within the matches")
+        type("")
+        canvas.choose(store.entries[1].id)
+        check(press(124) && history.selectedEntry === store.entries[2], "with the search emptied, Right moves down again")
+        check(press(123) && history.selectedEntry === store.entries[1], "and Left moves up again")
+        type("trip")
         type("no such words")
-        check(canvas.tiles.isEmpty && history.view.emptyText == "No matching items" && history.selectedEntry == nil, "no matches says so")
+        check(canvas.tiles.isEmpty && history.view.emptyText == "No matches for “no such words”" && history.selectedEntry == nil, "empty results repeat their search")
         check(press(36) && history.isVisible && posted.isEmpty, "Return with nothing shown pastes nothing")
         press(53)
         check(history.isVisible && search.stringValue.isEmpty && canvas.tiles.count == store.entries.count, "Esc clears the search and keeps the window")
         check(history.selectedEntry === store.entries[0], "clearing the search selects the newest entry")
 
-        // ⌘0–⌘2 choose the tab; the selection stays when it is still shown.
         let pictures = store.entries.filter(\.isImage)
         canvas.choose(pictures[1].id)
         check(press(19, .command, "2") && history.view.currentTab == .images, "⌘2 shows Images")
@@ -184,7 +188,6 @@ import AppKit
         history.close(); history.hotKeyPressed()
         check(history.view.currentTab == .all && search.stringValue.isEmpty && history.selectedEntry === store.entries[0], "each opening starts from All, no search, newest first")
 
-        // A row that opens or scrolls under a still pointer must not take the selection.
         var pointer = NSPoint(x: 400, y: 300)
         history.view.canvas.pointer = { pointer }
         history.close(); history.hotKeyPressed()
@@ -202,7 +205,6 @@ import AppKit
         canvas.choose(store.entries[0].id)
         check(staging.isEmpty && store.stagedEntryID == nil, "browsing holds nothing and shows no magnet")
 
-        // Return pastes into the app the window opened over.
         press(125); press(125)
         let chosen = history.selectedEntry!
         let beforePaste = order()
@@ -213,7 +215,6 @@ import AppKit
         check(order() == [chosen.id] + beforePaste.filter { $0 != chosen.id }, "only the pasted entry moves")
         check(!press(36), "keys do nothing once the window is closed")
 
-        // ⌃⌘Return pastes plain text.
         history.hotKeyPressed()
         canvas.choose(richEntry.id)
         press(36, [.control, .command])
@@ -221,17 +222,19 @@ import AppKit
         check(!history.isVisible && posted.last == 500 && board.data(forType: .rtf) == nil && board.string(forType: .string) == "Rich note", "⌃⌘Return pastes text without its styling")
         runScheduled()
         check(board.data(forType: .rtf) != nil && store.entries[0] === richEntry, "afterwards the clipboard holds the full entry again")
+        let reading = Date().addingTimeInterval(60)
+        while picture.isReadingPictureWords, Date() < reading { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         history.hotKeyPressed()
         canvas.choose(picture.id)
         press(36, [.control, .command])
         scheduled.removeFirst()()
-        check(board.string(forType: .string) == picture.metadata.pasteText, "⌃⌘Return on a picture pastes its facts")
+        check(!picture.isReadingPictureWords && board.string(forType: .string) == (picture.pictureWords ?? picture.metadata.pasteText),
+              "⌃⌘Return on a picture pastes the words read in it, else its facts (\(board.string(forType: .string) ?? "nothing"))")
         runScheduled()
         check(board.string(forType: .string) == nil && store.entries[0] === picture, "the picture itself returns to the clipboard")
         history.hotKeyPressed()
         check(press(36, .command) && press(36, .option) && history.isVisible, "other Return chords do nothing")
 
-        // ⌘C picks the entry up, as Return does in the drawer.
         let clipboardBefore = board.pasteboardItems?.first?.types ?? []
         let orderBefore = order()
         press(126); press(125); press(125)
@@ -249,12 +252,10 @@ import AppKit
         check(store.entries[0] === kept && store.liftedEntryID == nil, "pasting it moves it to the top")
         staging = []
 
-        // ⌘O opens the selection in Preview.
         history.hotKeyPressed()
         canvas.choose(picture.id)
         check(press(31, .command, "o") && opened == [picture.id] && !history.isVisible, "⌘O opens the selected item in Preview and closes the window")
 
-        // Tab offers apps; ← and Esc go back.
         posted = []
         history.hotKeyPressed()
         type("trip")
@@ -278,7 +279,6 @@ import AppKit
         check(!history.isVisible && store.entries[0] === sendEntry && board.string(forType: .string) == sendEntry.plainText, "Return sends: the entry becomes current and the window closes")
         check(posted == [900] && front == 900, "Send to brings the chosen app forward, then pastes")
 
-        // A picture can also be opened in an app.
         history.hotKeyPressed()
         check(history.view.footer.items.count == 7, "reopening restores the browsing actions")
         canvas.choose(picture.id); press(48)
@@ -286,7 +286,6 @@ import AppKit
         if case .open(_, let items) = sendTo.targets[0] { check(items.count == 1 && items[0].pathExtension == "tiff", "the picture is opened from a derived file") }
         sendTo.keyDown(with: key(53))
 
-        // ⌘⌫ twice deletes; anything else keeps.
         canvas.choose(store.entries[2].id)
         let doomed = history.selectedEntry!, neighbour = store.entries[3]
         let countBeforeDelete = store.entries.count
@@ -304,7 +303,6 @@ import AppKit
         check(!store.entries.contains { $0 === doomed } && store.entries.count == countBeforeDelete - 1, "second ⌘⌫ deletes the entry")
         check(history.selectedEntry === neighbour && canvas.tiles.count == store.entries.count, "the next row takes the selection")
 
-        // A copy arriving while the window is open keeps the selection.
         let held = history.selectedEntry!
         board.clearContents(); board.setString("Copied while open", forType: .string); _ = store.saveNow()
         check(canvas.tiles.first?.entry.title == "Copied while open" && history.selectedEntry === held, "a new copy joins the list without moving the selection")
@@ -315,7 +313,6 @@ import AppKit
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
         check(!history.isVisible, "clicking elsewhere closes the window")
 
-        // Placement and the Send to model.
         let small = NSRect(x: 100, y: 50, width: 500, height: 300)
         let fitted = ClipboardHistoryController.frame(in: small)
         check(small.contains(fitted) && fitted.width <= 500 - 16 && fitted.height <= 300 - 16, "the window never exceeds a small display")
@@ -331,7 +328,6 @@ import AppKit
         check(ClipboardSendTo.openItems(for: linkEntry, materializer: materializer) == [URL(string: "https://example.com/a")!], "a link is opened as its address")
         check(ClipboardSendTo.openItems(for: notebook, materializer: materializer).isEmpty, "plain text has nothing to open")
 
-        // The drawer: Tab offers the same list beside the tile; ⌘⌫ asks to delete.
         let drawerPanel = HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let popoverPanel = HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let magnet = ClipboardMagnetController(panel: HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true), commandClickEnabled: false)
@@ -372,7 +368,6 @@ import AppKit
         check(confirm.performKeyEquivalent(with: key(51, .command, characters: "\u{7F}")) && !confirm.performKeyEquivalent(with: key(51, characters: "\u{7F}")) && !confirm.performKeyEquivalent(with: key(36, characters: "\r")),
               "the delete alert accepts a second ⌘⌫, and nothing plainer")
 
-        // Facts along the edges of tiles and the tile help.
         let tile = drawerCanvas.tiles.first { $0.entry.kind == .text }!
         check(tile.tooltipDetails.contains("words") && tile.tooltipDetails.contains(tile.entry.fullDateTimeStamp) && tile.tooltipText.hasPrefix(tile.tooltipSummary), "tile help carries facts and the full date")
         let anchor = ClipboardDrawerPreviewAnchor(drawer: NSRect(x: 0, y: 100, width: 380, height: 700), screen: NSRect(x: 0, y: 0, width: 1_440, height: 900), edge: .left)
@@ -380,8 +375,6 @@ import AppKit
         check(beside.minX == 388 && beside.size == NSSize(width: 260, height: 300) && beside.maxY <= 892, "a companion beside the drawer follows its row and stays on the display")
         check(anchor.frame == anchor.frame(fitting: ClipboardDrawerPreviewAnchor.preferredSize), "the large preview keeps its own placement")
 
-        // Delete all is gone (Al, 2026-10-12: not to be encouraged): ⇧⌘⌫ asks nothing and deletes
-        // nothing; only the menu's Clear History deletes everything. Last: that empties the store.
         drawer.hide(animated: false)
         history.hotKeyPressed()
         let total = store.entries.count
@@ -390,7 +383,7 @@ import AppKit
         press(51, .command)
         check(!press(51, [.shift, .command]) && canvas.armedID == nil && store.entries.count == total && history.isVisible && history.view.showsCard,
               "⇧⌘⌫ deletes nothing and asks nothing; like any other key it lets go of a waiting row delete")
-        check(!history.view.subviews.contains { ($0 as? NSButton)?.title.hasPrefix("Delete all") == true }
+        check(!history.view.subviews.contains { (($0 as? ClipboardButton)?.name ?? ($0 as? NSButton)?.title)?.hasPrefix("Delete all") == true }
               && !history.view.footer.items.contains { $0.title.contains("all") }, "no Delete all button, in the header or the footer")
         drawer.confirmDeletion = { _, _ in true }
         drawer.confirmClear()
@@ -401,6 +394,8 @@ import AppKit
         deletionChecks()
         armedRowChecks()
         searchReportChecks()
+        paletteQuickLookChecks()
+        positionChecks()
         searchUndoChecks()
         keyboardReturnChecks()
         magnetChecks()
@@ -410,13 +405,11 @@ import AppKit
         print("PASS: \(assertions) history-window/paste/send-to/opening assertions; named board, injected delivery, no input injection")
     }
 
-    /// Closing a window that holds the keyboard must not hand it to another ClipEdge window:
-    /// AppKit would activate ClipEdge, and typing and ⌘V would then go nowhere.
     private static func keyboardReturnChecks() {
-        let closing = HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true) // reports itself key
+        let closing = HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let behind = ClipboardWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         let question = UpdateConsentPanel { _ in }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05)) // earlier closes reset on the main queue
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         check(behind.canBecomeKey && question.canBecomeKey, "ClipEdge windows normally accept the keyboard")
         ClipboardWindow.orderOutReturningKeyboard(closing)
         check(!behind.canBecomeKey && !question.canBecomeKey && ClipboardWindow.mayBecomeKey(closing),
@@ -428,7 +421,6 @@ import AppKit
         check(behind.canBecomeKey, "a window that no longer holds the keyboard (a click elsewhere closed it) gates nothing")
     }
 
-    /// Settings › Cursor magnets: one switch, then On copy, From the drawer, From the window.
     private static func magnetChecks() {
         let settings = ClipboardRevealSettings(defaults: nil)
         check(settings.magnetsEnabled && ClipboardMagnetSource.allCases.allSatisfy(settings.showsMagnet(for:)), "every magnet starts on")
@@ -483,38 +475,36 @@ import AppKit
         check(store.stagedEntryID == next.id && store.heldMagnetSource == .window, "with From the window on, ⌘C holds the entry on the cursor as before")
         store.cancelStaging()
 
-        let controller = ClipboardRevealSettingsController(settings: settings)
+        let controller = ClipboardRevealSettingsController(settings: settings, screenFrame: { NSRect(x: 0, y: 0, width: 2_000, height: 4_000) })
         let content = controller.window!.contentView!
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-        let boxes = descendants(content).compactMap { $0 as? NSButton }
-        let master = boxes.first { $0.title == "Show cursor magnets" }!
-        let sources = ClipboardMagnetSource.allCases.map { source in boxes.first { $0.title == source.title }! }
-        check(master.state == .on && sources.allSatisfy { !$0.isHiddenOrHasHiddenAncestor }, "with magnets on, the three choices show")
-        func loop(from start: NSView, steps: Int) -> [NSView] {
-            var views = [start]
-            for _ in 0..<steps { views.append(views.last!.nextKeyView!) }
-            return views
-        }
-        let firstControl = boxes.first { $0.title == "Hide drawer tab" }!
-        check(loop(from: master, steps: 4).elementsEqual([master] + sources + [firstControl], by: ===),
-              "the keyboard goes from the switch through each choice, then back to the top")
-        let tall = controller.window!.frame.height
-        master.state = .off; _ = master.sendAction(master.action, to: master.target)
-        check(!settings.magnetsEnabled && sources.allSatisfy(\.isHiddenOrHasHiddenAncestor), "turning the switch off hides the three choices")
-        check(controller.window!.frame.height < tall, "the window shrinks to fit")
-        check(master.nextKeyView === firstControl, "with the switch off, the keyboard skips the hidden choices")
-        master.state = .on; _ = master.sendAction(master.action, to: master.target)
+        let c = controller.controls
+        let master = c.magnetSwitch, sources = c.sources
+        let chosen = ClipboardMagnetSource.allCases.map(settings.magnetSources.contains)
+        check(master.state == .on && sources.tiles.allSatisfy(\.isEnabled) && sources.tiles.map(\.isChosen) == chosen,
+              "with magnets on, the three pictures are live, each chosen as saved")
+        check(master.nextKeyView === sources && sources.nextKeyView === c.infos.magnets && c.infos.magnets.nextKeyView === c.updateKeys[0]
+              && c.updateKeys[1].nextKeyView === c.edge, "the keyboard goes from the switch to the three pictures, then on, and wraps to the top")
         content.layoutSubtreeIfNeeded()
-        sources[1].state = .off; _ = sources[1].sendAction(sources[1].action, to: sources[1].target)
-        check(!settings.showsMagnet(for: .drawer) && settings.showsMagnet(for: .copy), "each choice writes through on its own")
-        for box in [master] + sources {
-            let frame = box.convert(box.bounds, to: content)
+        let tall = controller.window!.frame.height, placed = sources.convert(sources.bounds, to: content)
+        master.state = .off; _ = master.sendAction(master.action, to: master.target)
+        check(!settings.magnetsEnabled && sources.tiles.allSatisfy { !$0.isEnabled && !$0.isHiddenOrHasHiddenAncestor && $0.alphaValue < 1 },
+              "turning the switch off dims the three pictures, keeping them in view")
+        check(controller.window!.frame.height == tall && sources.convert(sources.bounds, to: content) == placed, "nothing moves and the window keeps its size")
+        check(!sources.canBecomeKeyView, "with the switch off, the keyboard skips the dimmed pictures")
+        master.state = .on; _ = master.sendAction(master.action, to: master.target)
+        check(sources.tiles.map(\.isChosen) == chosen, "turning it back on keeps each picture's choice")
+        let window = settings.showsMagnet(for: .window)
+        _ = sources.tiles[1].accessibilityPerformPress()
+        check(settings.showsMagnet(for: .drawer) == !chosen[1] && settings.showsMagnet(for: .window) == window && sources.tiles[1].isChosen == !chosen[1],
+              "each picture writes through on its own")
+        _ = sources.tiles[1].accessibilityPerformPress()
+        check(settings.showsMagnet(for: .drawer) == chosen[1] && sources.tiles[1].isChosen == chosen[1], "and another press turns it back")
+        for view in [master, sources] as [NSView] {
+            let frame = view.convert(view.bounds, to: content)
             check(frame.width > 0 && content.bounds.contains(frame), "each magnet control sits inside the window")
         }
     }
 
-    /// Figma layers and HTML-only text in the window: the card explains them,
-    /// ⌃⌘⏎ pastes the link or the words, and Send to opens the link in a browser.
     private static func webCopyChecks() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -575,9 +565,6 @@ import AppKit
         history.close()
     }
 
-    /// Every opening starts from All, an empty search and the newest entry, even
-    /// right after an entry was used from a search (Al, 2026-10-10: a search left
-    /// from before hid what he had just copied).
     private static func openingChecks() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -635,8 +622,6 @@ import AppKit
 }
 
 extension HistoryTests {
-    /// Deleting one entry, alike in the drawer and the window (Al, 2026-10-11): the entry that moves
-    /// into its place is chosen.
     static func deletionChecks() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -674,7 +659,6 @@ extension HistoryTests {
         rows.choose(gone.id)
         _ = history.handleKey(key(51, .command)); _ = history.handleKey(key(51, .command))
         check(!store.entries.contains { $0 === gone } && rows.selected?.entry === after, "the window chooses the row that moved into the deleted one's place")
-        // One wording for each delete question, in the drawer's alert and the window's armed row and panel.
         _ = history.handleKey(key(51, .command))
         let armedRow = rows.selected!, armed = armedRow.accessibilityLabel() ?? ""
         check(questions.first == "Delete permanently?" && armed == "\(armedRow.entry.title). Delete permanently? Command-Delete again deletes",
@@ -692,10 +676,6 @@ extension HistoryTests {
         unsavedDeletionChecks()
     }
 
-    /// 🚨 A delete waits only on the row it asked about. Choosing another row, by the pointer, an
-    /// arrow or a tab that hides it, lets go of the question everywhere at once: the row, the footer's
-    /// Esc hint and the next ⌘⌫, which only asks again (review, 2026-10-11: the pointer's choice
-    /// cleared the row's red question while one more ⌘⌫ still deleted it).
     static func armedRowChecks() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -708,7 +688,6 @@ extension HistoryTests {
                                                  previewService: ClipboardPreviewService(), panel: panel)
         history.prepare = { nil }
         let rows = history.view.canvas
-        // The pointer moves onto each row it hovers, so hovering chooses.
         var pointer = NSPoint(x: 10, y: 10)
         rows.pointer = { pointer }
         func hover(_ index: Int) { pointer.x += 5; rows.tiles[index].onHover?() }
@@ -717,7 +696,6 @@ extension HistoryTests {
             history.view.tabs.selectedSegment = tab.rawValue
             history.view.tabs.sendAction(history.view.tabs.action!, to: history.view.tabs.target)
         }
-        /// A row is asking (it shows the question and its keys; the footer no longer says so).
         func waiting() -> Bool { rows.tiles.contains(where: \.isArmed) }
         history.hotKeyPressed()
         let asked = rows.tiles[1].entry, other = rows.tiles[2].entry
@@ -744,8 +722,6 @@ extension HistoryTests {
         check(!store.entries.contains { $0 === asked } && rows.armedID == nil && !waiting(), "two ⌘⌫ on the same row delete it")
         history.close()
 
-        // The drawer asks in an alert, which holds nothing once answered: a kept card's next ⌘⌫
-        // asks again, and a card the pointer chooses while the alert asks is not the one deleted.
         let magnet = ClipboardMagnetController(panel: HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true), commandClickEnabled: false)
         let drawerPanel = HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let drawer = ClipboardDrawerController(store: store, magnetController: magnet, panel: drawerPanel, defaults: nil)
@@ -771,15 +747,10 @@ extension HistoryTests {
         drawer.hide(animated: false)
     }
 
-    /// One typed letter filters each list once. The search used to report a letter twice, as its
-    /// text changed and again a moment later as its action, so each list was rebuilt twice and the
-    /// window chose its newest match again, undoing an arrow pressed in that moment (review,
-    /// 2026-10-11).
     static func searchReportChecks() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
         defer { store.stop(); board.releaseGlobally() }
-        // Only these hold an x, which no date does.
         for text in ["Ash", "Xylem", "Box", "Oxeye"] {
             board.clearContents(); board.setString(text, forType: .string); _ = store.saveNow(); store.cancelStaging()
         }
@@ -825,16 +796,168 @@ extension HistoryTests {
         typeLetter("x", in: panel)
         runLoopPass()
         check(changes == 1 && list.visibleEntries.count == 3, "after Esc empties the search, the same letter typed again filters again, once")
+        _ = history.handleKey(key(18, .command, characters: "1"))
+        check(list.tab == .text && list.search.stringValue.isEmpty && list.search.currentEditor()?.string == "", "switching tabs clears the live field editor")
+        typeLetter("zz", in: panel)
+        list.tabs.sendAction(list.tabs.action, to: list.tabs.target)
+        check(list.search.stringValue == "zz" && history.view.emptyText == "No matches for “zz”", "reselecting the active tab keeps its search")
+        list.tabs.selectedSegment = ClipboardBrowserTab.all.rawValue
+        list.tabs.sendAction(list.tabs.action, to: list.tabs.target)
+        typeLetter("zz", in: panel)
+        check(list.search.stringValue == "zz" && list.countLine.count.accessibilityLabel()?.contains("“zz”") == true,
+              "typing after a tab click starts a new query and exposes it to VoiceOver")
+        drawerList.search.stringValue = "zz"
+        drawerList.search.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        check(!drawerList.countLine.queryNote.isHidden && drawerList.countLine.queryNote.stringValue.contains("“zz”"), "the drawer names an active query beside its results count")
+        drawerList.choose(.text)
+        check(drawerList.search.stringValue.isEmpty && drawerList.countLine.queryNote.isHidden, "a drawer tab switch clears both the search and its label")
         history.close()
     }
 
-    /// A deletion that cannot be saved says so, with the same error in both containers.
+    static func paletteQuickLookChecks() {
+        let board = NSPasteboard.withUniqueName()
+        let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ClipEdge-palette-quicklook-\(UUID())")
+        let materializer = ClipboardMaterializer(root: root)
+        defer { store.stop(); board.releaseGlobally(); materializer.removeAll() }
+        ClipboardDemo.seed(store, board: board)
+        let originalOrder = store.entries.map(\.id)
+        let originalChange = board.changeCount
+        let originalText = board.string(forType: .string)
+        var stagingChanges = 0, fallbackCalls = 0
+        store.onStagingChange = { _ in stagingChanges += 1 }
+        let panel = HistoryTestPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 470), styleMask: [], backing: .buffered, defer: true)
+        let history = ClipboardHistoryController(store: store, paster: ClipboardPaster(store: store, environment: .inert),
+            previewService: ClipboardPreviewService(materializer: materializer), panel: panel)
+        history.prepare = { nil }
+        defer { history.close() }
+        func preview() { history.quickLook(or: { fallbackCalls += 1 }) }
+        func press(_ code: UInt16) { _ = history.handleKey(key(code)) }
+        func query(_ text: String) {
+            history.view.search.stringValue = text
+            history.view.search.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        }
+        history.show()
+        let newest = store.entries[0]
+        check(newest.kind != .image && history.selectedEntry === newest, "Quick Look fixture starts on newest text above several images")
+        preview()
+        check(history.quickLookPreview.entryID == newest.id && fallbackCalls == 0, "visible Palette previews its selected newest text without fallback")
+        check(panel.delegate === history.quickLookPreview, "the Palette offers a responder to control the native preview")
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+        check(history.isVisible && history.quickLookPreview.entryID == newest.id, "a pending keyboard transfer keeps both windows alive")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        check(history.isVisible && history.quickLookPreview.entryID == newest.id, "focus returning to the Palette cancels dismissal")
+        preview()
+        check(history.quickLookPreview.entryID == nil && history.isVisible, "repeating Quick Look closes its panel and keeps Palette open")
+        preview()
+        check(history.quickLookPreview.entryID == newest.id, "a third Quick Look press reopens the same selection")
+        press(53)
+        check(history.quickLookPreview.entryID == nil && history.isVisible, "Esc closes Quick Look before Palette")
+        history.view.list.choose(.images)
+        let images = history.view.list.visibleEntries
+        check(images.count == 3 && images.allSatisfy { $0.kind == .image }, "Images fixture has three pictures and excludes newer text")
+        history.view.canvas.choose(images[1].id)
+        preview()
+        check(history.quickLookPreview.entryID == images[1].id, "Quick Look starts on the selected image rather than the clipboard's newest text")
+        preview()
+        check(history.quickLookPreview.entryID == nil && history.selectedEntry === images[1], "a repeated press on Images dismisses without advancing")
+        preview()
+        check(history.quickLookPreview.entryID == images[1].id, "reopening on Images never cycles into text")
+        history.quickLookShortcut = { ClipboardShortcut(keyCode: 49, modifiers: [.option])! }
+        check(!history.handleKey(key(49, [.option], characters: " ")) && history.quickLookPreview.entryID == images[1].id,
+              "a remapped shortcut reaches the hot key once without an early dismissal")
+        history.quickLookShortcut = { .defaultQuickLook }
+        let previewPanel = history.quickLookPreview.panel
+        check(previewPanel is QLPreviewPanel && previewPanel.becomesKeyOnlyIfNeeded && !previewPanel.isVisible,
+              "the preview is Apple's shared Quick Look panel, takes the keyboard only for its own controls and stays off screen in tests")
+        check(history.isVisible, "the Palette stays open beside Apple's panel")
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: previewPanel)
+        check(history.quickLookPreview.entryID == nil, "closing the panel with its own button ends the preview")
+        preview()
+        check(history.quickLookPreview.entryID == images[1].id, "Quick Look reopens after its panel was closed by hand")
+        press(125)
+        check(history.quickLookPreview.entryID == images[2].id && history.selectedEntry === images[2], "Down advances both Quick Look and Palette within Images")
+        press(126)
+        check(history.quickLookPreview.entryID == images[1].id, "Up returns to the preceding visible image")
+        press(124)
+        check(history.quickLookPreview.entryID == images[2].id, "Right advances within Images")
+        press(123)
+        check(history.quickLookPreview.entryID == images[1].id, "Left returns within Images")
+        images[0].searchIndex = .ready("FixtureJade")
+        query("FixtureJade")
+        check(history.view.list.visibleEntries.map(\.id) == [images[0].id], "image search isolates one fixture image")
+        check(history.quickLookPreview.entryID == images[0].id, "filtering replaces a hidden preview with the visible match")
+        for arrow: UInt16 in [123, 124, 125, 126] {
+            press(arrow)
+            check(history.quickLookPreview.entryID == images[0].id && history.selectedEntry === images[0], "arrow \(arrow) stays inside the single search match")
+        }
+        query("no-such-fixture-image")
+        check(history.view.list.visibleEntries.isEmpty && history.quickLookPreview.entryID == nil, "empty search results close Quick Look")
+        preview()
+        check(history.quickLookPreview.entryID == nil && fallbackCalls == 0, "Quick Look on empty visible results does not fall back to hidden history")
+        history.close()
+        preview()
+        check(fallbackCalls == 1 && history.quickLookPreview.entryID == nil, "hidden Palette delegates Quick Look exactly once")
+        check(board.changeCount == originalChange && board.string(forType: .string) == originalText,
+              "Quick Look browsing leaves the named clipboard unchanged")
+        check(store.entries.map(\.id) == originalOrder && store.stagedEntryID == nil && stagingChanges == 0,
+              "Quick Look browsing never promotes, picks up or stages an entry")
+
+    }
+
+    static func positionChecks() {
+        let suite = "ClipEdgeTests.historyPosition.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let board = NSPasteboard.withUniqueName()
+        let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
+        defer { store.stop(); board.releaseGlobally() }
+        let screen = NSScreen.main!
+        let service = ClipboardPreviewService()
+        func window() -> (HistoryTestPanel, ClipboardHistoryController) {
+            let panel = HistoryTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+            let history = ClipboardHistoryController(store: store, paster: ClipboardPaster(store: store, environment: .inert),
+                previewService: service, panel: panel, positionDefaults: defaults)
+            history.prepare = { nil }
+            history.show()
+            history.view.layoutSubtreeIfNeeded()
+            return (panel, history)
+        }
+        let (panel, history) = window()
+        let view = history.view
+        let search = view.convert(NSPoint(x: view.search.frame.midX, y: view.search.frame.midY), to: nil)
+        let chrome = view.convert(NSPoint(x: 5, y: 8), to: nil)
+        check(view.hitTest(chrome) === view.dragArea && view.hitTest(search) !== view.dragArea, "only exposed header chrome starts a drag")
+        check(ClipboardHistoryPlacement.saved(in: defaults) == nil, "ordinary openings do not pin the window to a display")
+        let target = NSPoint(x: screen.visibleFrame.minX + 16, y: screen.visibleFrame.minY + 16)
+        view.dragArea.willDrag?()
+        panel.setFrameOrigin(target)
+        NotificationCenter.default.post(name: NSWindow.didMoveNotification, object: panel)
+        history.close()
+        check(ClipboardHistoryPlacement.saved(in: defaults) != nil, "a moved window writes its position")
+        history.show()
+        check(history.frame.origin == target, "reopening restores the last dragged position")
+        history.close()
+        let (_, next) = window()
+        check(next.frame.origin == target, "another controller restores the saved position")
+        next.close()
+        let visible = NSRect(x: -1280, y: 100, width: 1280, height: 740)
+        let smaller = NSRect(x: 0, y: 0, width: 830, height: 510)
+        let edge = ClipboardHistoryPlacement(frame: NSRect(x: 9999, y: -9999, width: 800, height: 470), visible: visible, display: "disconnected")
+        check(edge.origin(for: NSSize(width: 800, height: 470), in: smaller) == NSPoint(x: 22, y: 8),
+              "after a resolution change the saved position stays within the visible frame")
+        edge.save(in: defaults)
+        let (_, recovered) = window()
+        check(recovered.frame == ClipboardHistoryController.frame(in: screen.visibleFrame, scale: ClipboardSizes.standard.textScale),
+              "a disconnected display falls back to centered on the current screen, at the default text size (\(recovered.frame))")
+        recovered.close()
+    }
+
     static func unsavedDeletionChecks() {
         let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("ClipEdge-unsaveable-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: blocker.path, contents: Data())
         defer { try? FileManager.default.removeItem(at: blocker) }
         let board = NSPasteboard.withUniqueName()
-        // Its folder is a file, so nothing it saves can be written.
         let store = ClipboardStore(pasteboard: board, persistenceURL: blocker.appendingPathComponent("history.plist"))
         defer { store.stop(); board.releaseGlobally() }
         for text in ["Ash", "Beech", "Chestnut", "Date"] {
@@ -867,9 +990,6 @@ extension HistoryTests {
         history.close()
     }
 
-    /// Typing left in the search when the window closed (Tab to Send to, then away) is
-    /// not undone against the next opening's empty search, which threw NSRangeException.
-    /// The real window class, isolated, since its field editor shares the window's undo.
     static func searchUndoChecks() {
         let marker = "CLIPEDGE_TEST_PREVIEW_ROOT", previous = ProcessInfo.processInfo.environment[marker]
         let root = ClipboardMaterializer.defaultRoot.deletingLastPathComponent().appendingPathComponent("ClipEdge-search-undo-\(UUID().uuidString)")
@@ -878,7 +998,7 @@ extension HistoryTests {
             if let previous { setenv(marker, previous, 1) } else { unsetenv(marker) }
             try? FileManager.default.removeItem(at: root)
         }
-        runLoopPass() // an earlier window's closing hold on the keyboard lets go
+        runLoopPass()
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
         defer { store.stop(); board.releaseGlobally() }
@@ -897,8 +1017,6 @@ extension HistoryTests {
         history.hotKeyPressed()
         check(history.view.search.stringValue.isEmpty && panel.undoManager?.canUndo == false, "reopening leaves no undo that would bring back an old search")
         check(panel.performKeyEquivalent(with: key(6, .command, characters: "z")) && history.view.search.stringValue.isEmpty, "⌘Z then leaves the empty search as it is")
-        // Esc's clearing does the same, as the drawer's does, even with the keyboard off the search
-        // (on the card's text, which a click selects): AppKit drops the typing's undo only while editing.
         (panel.firstResponder as? NSTextView)?.insertText("swim", replacementRange: NSRange(location: NSNotFound, length: 0))
         runLoopPass()
         check(history.view.search.stringValue == "swim" && panel.undoManager?.canUndo == true, "typing again can be undone")
@@ -910,8 +1028,6 @@ extension HistoryTests {
         history.close()
     }
 
-    /// One pass of the main run loop: undo closes the typing's group, making it a
-    /// finished step, and queued work (a closing window's hold on the keyboard) runs.
     static func runLoopPass() {
         RunLoop.current.add(Timer(timeInterval: 0.01, repeats: false) { _ in }, forMode: .default)
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))

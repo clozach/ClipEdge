@@ -1,8 +1,5 @@
 import AppKit
 
-/// `ClipEdge --sample-history <command>`: curates the sample history from Terminal, for agents
-/// staging a scenario. It edits the file only while ClipEdge is not showing it (a running
-/// ClipEdge on the sample history would save over the edit).
 enum ClipboardSampleHistoryCommand {
     static let usage = """
     usage: ClipEdge --sample-history <command>
@@ -30,7 +27,6 @@ enum ClipboardSampleHistoryCommand {
         }
     }
 
-    /// The exit status: 0 done, 1 refused or failed, 64 a malformed command.
     static func run(_ arguments: [String], environment env: Environment = .live) -> Int32 {
         guard let sampleURL = ClipboardHistorySource.sample.url(in: env.directory),
               let realURL = ClipboardHistorySource.real.url(in: env.directory) else {
@@ -77,9 +73,9 @@ enum ClipboardSampleHistoryCommand {
                     try ClipboardHistoryFile.parts(of: sampleURL).forEach(env.trash)
                 }
                 let real = (try ClipboardHistoryFile.read(realURL) ?? []).map(ClipboardHistoryFile.entry)
-                let seeded = ClipboardSampleHistory.seed(from: real)
+                let seeded = ClipboardSampleHistory.seedRecords(from: real)
                 env.print("Seeded \(seeded.count) entries from the real history.")
-                return save(seeded.map(ClipboardHistoryFile.record), to: sampleURL, env)
+                return save(seeded, to: sampleURL, env)
             default:
                 env.print(usage); return 64
             }
@@ -88,8 +84,6 @@ enum ClipboardSampleHistoryCommand {
         }
     }
 
-    /// A removal can't be undone from the history alone, so its previous version goes to the Trash:
-    /// a copy of each part (the old file, the store folder) under a dated name.
     private static func keepPrevious(_ url: URL, _ env: Environment) throws {
         let stamp = Int(Date().timeIntervalSince1970)
         for part in ClipboardHistoryFile.parts(of: url) {

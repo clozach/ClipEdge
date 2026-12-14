@@ -26,7 +26,6 @@ enum PasteDetectionDiagnostic {
             report(state)
             monitor.stop()
             application.stop(nil)
-            // Wake run() so it can return without waiting for another user event.
             if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero,
                                              modifierFlags: [], timestamp: 0, windowNumber: 0,
                                              context: nil, subtype: 0, data1: 0, data2: 0) {

@@ -1,4 +1,3 @@
-// Explicit opt-in Dock pin. Preserves every unrelated tile.
 import AppKit
 import CoreFoundation
 

@@ -1,7 +1,5 @@
 import AppKit
 
-/// Progress telemetry from the release helper: the line contract, the eased
-/// fill, and the file tail the app reads while prepare or publish runs.
 @main enum PublishProgressTests {
     static var assertions = 0
     static func check(_ condition: Bool, _ message: String) {

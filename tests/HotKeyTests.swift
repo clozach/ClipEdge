@@ -63,15 +63,15 @@ import Carbon
                             isARepeat: false, keyCode: code)!
         }
         _ = recorder.sendAction(recorder.action, to: recorder.target)
-        check(recorder.title == "Type shortcut…", "native button begins recording")
+        check(recorder.name == "Type shortcut…", "native button begins recording")
         recorder.keyDown(with: event(40, []))
         check(recorded == nil && message.contains("Include"), "invalid typing keeps recorder active with explanation")
         check(recorder.performKeyEquivalent(with: event(40, [.control, .option])), "recording consumes modified key equivalent")
-        check(recorded == candidate && recorder.title == baseline.displayString, "recorder submits candidate without pretending it was accepted")
+        check(recorded == candidate && recorder.name == baseline.displayString, "recorder submits candidate without pretending it was accepted")
         recorded = nil
         _ = recorder.sendAction(recorder.action, to: recorder.target)
         recorder.keyDown(with: event(53, []))
-        check(recorded == nil && recorder.title == baseline.displayString, "Escape cancels recording without changing shortcut")
+        check(recorded == nil && recorder.name == baseline.displayString, "Escape cancels recording without changing shortcut")
         print("PASS: \(count) shortcut/registration/recorder assertions; no OS registration or input")
     }
 }

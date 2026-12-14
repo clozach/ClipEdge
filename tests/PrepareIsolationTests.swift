@@ -55,8 +55,6 @@ import AppKit
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         check(!isolated.isVisible && cursorChanges == 0, "isolated paste animation closes without changing the pointer")
 
-        // Exercise normal dispatch with spies and the already isolated panel;
-        // this proves the environment gate, without touching native input.
         unsetenv(marker)
         let monitor = PasteMonitor(environment: .init(accessibilityTrusted: { false }, listenAccess: { false },
             externalApplication: { false }, keyAction: { nil }, pointerLocation: { .zero },

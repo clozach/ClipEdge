@@ -1,6 +1,5 @@
 import AppKit
 
-/// Action glyphs share a 22-point grid, 1.5-point stroke and round ends.
 enum ClipboardIcons {
     static let strokeWidth: CGFloat = 1.5
     static let delete = glyph { path in
@@ -21,13 +20,10 @@ enum ClipboardIcons {
     }
     static let previous = chevron(left: true)
     static let next = chevron(left: false)
-    /// A template, which buttons and image views tint for their appearance.
     static func symbol(_ name: String, description: String? = nil, pointSize: CGFloat = 16) -> NSImage? {
         NSImage(systemSymbolName: name, accessibilityDescription: description)?
             .withSymbolConfiguration(.init(pointSize: pointSize, weight: .regular))
     }
-    /// For a symbol drawn in draw(_:), where a template comes out black. Its
-    /// color resolves when drawn, in the drawing view's appearance.
     static func drawn(_ name: String, color: NSColor = .secondaryLabelColor) -> NSImage? {
         NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .regular).applying(.init(hierarchicalColor: color)))

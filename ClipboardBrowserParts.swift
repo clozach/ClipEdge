@@ -1,29 +1,19 @@
 import AppKit
 
-/// Where a container's keyboard rests: on its cards (the drawer), or in its search (the ⌥⌘\
-/// window), where a bare letter or digit is typing.
 enum ClipboardKeyboardHome {
     case tiles, search
 }
 
-/// Whether a container's tabs also name their key in a tooltip. The drawer's controls each say
-/// "Name ← key" there; the window's tabs and buttons say their key once, in their title.
 enum ClipboardTabTooltips {
     case keys, none
 }
 
-/// The tabs, one segment per ClipboardBrowserTab in its order, each its name and its key in the
-/// container's keymap with the key in its cap (Al, 2026-10-15): *All* [1] in the drawer, *All* [⌘1]
-/// in the window. The system's large size, 28 points, so the cap has room above and below.
-final class ClipboardTabBar: NSSegmentedControl {
-    /// A click chose a tab.
+final class ClipboardTabBar: NSSegmentedControl, ClipboardTipSource {
     var onChange: (() -> Void)?
-    /// What each segment shows, in the tabs' order. Its label, what VoiceOver reads, is the spoken
-    /// form ("Images, 2"); the segment draws the name and the key's cap itself.
     let titles: [ClipboardKeyedTitle]
-    /// Either side of a segment's name and cap: the window's four, ⌘ in each cap, end 8 points
-    /// short of Publish's widest title at its 800 points.
     static let padding: CGFloat = 7
+    private(set) var hoveredSegment: Int?
+    private var hoverArea: NSTrackingArea?
     var tab: ClipboardBrowserTab {
         get { ClipboardBrowserTab(rawValue: selectedSegment) ?? .all }
         set { selectedSegment = newValue.rawValue }
@@ -32,18 +22,16 @@ final class ClipboardTabBar: NSSegmentedControl {
     init(keymap: ClipboardKeymap, home: ClipboardKeyboardHome, tooltips: ClipboardTabTooltips) {
         titles = ClipboardBrowserTab.allCases.map { keymap.keyed($0.title, .tab($0)) }
         super.init(frame: .zero)
-        cell = ClipboardKeyedSegmentCell(titles: titles)
         controlSize = .large
         segmentCount = titles.count
         trackingMode = .selectOne
         for tab in ClipboardBrowserTab.allCases {
-            setLabel(titles[tab.rawValue].spoken, forSegment: tab.rawValue)
+            setLabel(titles[tab.rawValue].name, forSegment: tab.rawValue)
             if tooltips == .keys { setToolTip(keymap.help(tab.title, .tab(tab)), forSegment: tab.rawValue) }
         }
         fill(width: 0)
         tab = .all
         setAccessibilityLabel("Clipboard view")
-        // Where the search holds the keyboard, a click on a tab leaves it there.
         refusesFirstResponder = home == .search
         target = self
         action = #selector(chose)
@@ -52,75 +40,155 @@ final class ClipboardTabBar: NSSegmentedControl {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func chose() { onChange?() }
 
-    /// Each segment its name and cap with `padding` either side, plus an equal share of whatever
-    /// `width` leaves over, so tabs given a wider frame (the drawer's) fill it with their segments;
-    /// a width too small for that leaves each at its whole name and cap.
-    /// Every segment at its name and cap with `padding` either side, nothing shared out.
-    var naturalWidth: CGFloat { naturalWidths.reduce(0, +) }
+    // Spec: design-system.md § Tabs; checks: tests/BrowserTests.swift testTabLabels.
+    private lazy var segmentElements = titles.indices.map { ClipboardTabSegmentElement(bar: self, segment: $0) }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioGroup }
+    override func accessibilityChildren() -> [Any]? { segmentElements }
+    override var accessibilityFocusedUIElement: Any? { segmentElements[max(0, min(selectedSegment, segmentElements.count - 1))] }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard let window else { return self }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        return segment(at: local).map { segmentElements[$0] } ?? self
+    }
+    func press(segment: Int) -> Bool {
+        guard titles.indices.contains(segment), isEnabled, isEnabled(forSegment: segment) else { return false }
+        selectedSegment = segment
+        return sendAction(action, to: target)
+    }
+
+    var naturalWidth: CGFloat { naturalWidths.reduce(0, +) + chrome }
+    func naturalWidth(of segment: Int) -> CGFloat { naturalWidths[segment] }
     private var naturalWidths: [CGFloat] {
         let font = self.font ?? .systemFont(ofSize: NSFont.systemFontSize)
-        return titles.map { $0.size(font: font).width + 2 * Self.padding }
+        return titles.map { ceil(($0.name as NSString).size(withAttributes: [.font: font]).width) + 2 * Self.padding }
+    }
+    var chrome: CGFloat {
+        let segments = (0..<segmentCount).map { width(forSegment: $0) }.reduce(0, +)
+        return max(0, ceil(fittingSize.width - segments))
     }
 
     func fill(width: CGFloat) {
         let natural = naturalWidths
-        let share = max(0, floor((width - natural.reduce(0, +)) / CGFloat(max(1, natural.count))))
+        for (segment, own) in natural.enumerated() { setWidth(own, forSegment: segment) }
+        let room = width - natural.reduce(0, +) - chrome
+        let share = max(0, floor(room / CGFloat(max(1, natural.count))))
         for (segment, own) in natural.enumerated() { setWidth(own + share, forSegment: segment) }
     }
+
+    func segmentRect(_ segment: Int) -> NSRect {
+        let widths = (0..<segmentCount).map { width(forSegment: $0) }
+        let total = widths.reduce(0, +)
+        guard widths.indices.contains(segment), total > 0 else { return .zero }
+        let scale = bounds.width / total
+        let x = widths[..<segment].reduce(0, +) * scale
+        return NSRect(x: x, y: bounds.minY, width: widths[segment] * scale, height: bounds.height)
+    }
+    func segment(at point: NSPoint) -> Int? {
+        (0..<segmentCount).first { segmentRect($0).contains(point) }
+    }
+
+    var shortcutTips: [ClipboardTipAnchor] {
+        titles.enumerated().compactMap { index, title in title.key.map { ClipboardTipAnchor(rect: segmentRect(index), key: $0) } }
+    }
+    var tipsShareRow: Bool { true }
+    var hoverTips: [ClipboardTipAnchor] {
+        guard let hoveredSegment, titles.indices.contains(hoveredSegment), let key = titles[hoveredSegment].key else { return [] }
+        return [ClipboardTipAnchor(rect: segmentRect(hoveredSegment), key: key)]
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hoverArea.map(removeTrackingArea)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+    override func mouseEntered(with event: NSEvent) { hover(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) { hover(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseExited(with event: NSEvent) { hover(at: nil) }
+    func hover(at point: NSPoint?) {
+        let segment = point.flatMap(segment(at:))
+        guard segment != hoveredSegment else { return }
+        hoveredSegment = segment
+        if segment == nil { ClipboardShortcutTips.shared.unhover(self) } else { ClipboardShortcutTips.shared.hover(self) }
+    }
 }
 
-/// Draws each segment's name and key cap in place of a plain label; the bezel, the selection and
-/// the focus ring stay the system's.
-final class ClipboardKeyedSegmentCell: NSSegmentedCell {
-    private let titles: [ClipboardKeyedTitle]
-    init(titles: [ClipboardKeyedTitle]) {
-        self.titles = titles
-        super.init(textCell: "")
+final class ClipboardTabSegmentElement: NSAccessibilityElement {
+    private weak var bar: ClipboardTabBar?
+    let segment: Int
+    init(bar: ClipboardTabBar, segment: Int) {
+        self.bar = bar
+        self.segment = segment
+        super.init()
+        setAccessibilityRole(.radioButton)
+        setAccessibilityParent(bar)
     }
-    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    /// When the selected segment is drawn in the accent color: selected, in the key window.
-    static func fillsWithAccent(selected: Bool, keyWindow: Bool) -> Bool { selected && keyWindow }
-
-    override func drawSegment(_ segment: Int, inFrame frame: NSRect, with controlView: NSView) {
-        guard titles.indices.contains(segment) else { return super.drawSegment(segment, inFrame: frame, with: controlView) }
-        let font = (controlView as? NSControl)?.font ?? self.font ?? .systemFont(ofSize: NSFont.systemFontSize)
-        let enabled = isEnabled && isEnabled(forSegment: segment)
-        // The system fills the selected segment with the accent color while its window is key; dark
-        // label text on it was unreadable in Light mode (Al, 2026-10-16), so it takes the selected
-        // text's color there, its key too.
-        let onAccent = enabled && Self.fillsWithAccent(selected: isSelected(forSegment: segment), keyWindow: controlView.window?.isKeyWindow == true)
-        titles[segment].draw(centeredIn: frame, font: font,
-                             color: !enabled ? .disabledControlTextColor : onAccent ? .alternateSelectedControlTextColor : .labelColor,
-                             glyph: onAccent ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.8) : .secondaryLabelColor)
+    override func accessibilityLabel() -> String? { bar?.titles[segment].spoken }
+    override func accessibilityValue() -> Any? { NSNumber(value: isAccessibilitySelected() ? 1 : 0) }
+    override func isAccessibilitySelected() -> Bool { bar?.selectedSegment == segment }
+    override func isAccessibilityFocused() -> Bool { isAccessibilitySelected() && bar?.window?.firstResponder === bar }
+    override func isAccessibilityEnabled() -> Bool { bar.map { $0.isEnabled && $0.isEnabled(forSegment: segment) } ?? false }
+    override func accessibilityFrame() -> NSRect {
+        guard let bar, bar.window != nil else { return .zero }
+        return NSAccessibility.screenRect(fromView: bar, rect: bar.segmentRect(segment))
     }
+    override func accessibilityPerformPress() -> Bool { bar?.press(segment: segment) ?? false }
 }
 
-/// The search both containers show. Its placeholder names the container's key for it ("/" in the
-/// drawer, "⌘F" in the window); typing and its clear button both report a change, once.
-final class ClipboardSearchField: NSSearchField, NSSearchFieldDelegate {
-    /// The query changed: typed, pasted, undone, or emptied by the field's clear button,
-    /// which sends only the field's action.
+final class ClipboardSearchField: NSSearchField, NSSearchFieldDelegate, ClipboardTipSource {
     var onChange: (() -> Void)?
-    /// The query last reported. Typing reports as the text changes and again, a moment later, as
-    /// the field sends its search; only a query that differs from this one is a change.
     private var reported = ""
-    /// Its placeholder, the key in its cap: "Search clipboard and image text  [/]".
+    private(set) var findKey: ClipboardKeyLabel?
+    private var hoverArea: NSTrackingArea?
     private(set) var placeholderHint = ClipboardHint([])
+    private var fullPlaceholder = NSAttributedString(string: "")
+    private var compactPlaceholder = NSAttributedString(string: "")
 
     init(keymap: ClipboardKeymap, home: ClipboardKeyboardHome) {
         super.init(frame: .zero)
-        placeholderHint = "Search clipboard and image text" + (keymap.key(.find).map { "  " + .key($0) } ?? "")
-        placeholderAttributedString = placeholderHint.attributed(font: font ?? .systemFont(ofSize: NSFont.systemFontSize), color: .placeholderTextColor)
-        setAccessibilityLabel("Search clipboard and image text")
+        findKey = keymap.key(.find)
+        let hintFont = font ?? .systemFont(ofSize: NSFont.systemFontSize)
+        placeholderHint = "Search clipboard and image text"
+        fullPlaceholder = placeholderHint.attributed(font: hintFont, color: .placeholderTextColor)
+        compactPlaceholder = ClipboardHint("Search").attributed(font: hintFont, color: .placeholderTextColor)
+        placeholderAttributedString = fullPlaceholder
+        toolTip = findKey.map { "Search clipboard and image text (\($0.spoken))" } ?? "Search clipboard and image text"
+        setAccessibilityLabel(ClipboardKeyedTitle(name: "Search clipboard and image text", key: findKey).spoken)
         sendsSearchStringImmediately = true
-        // Where the search always holds the keyboard, a ring around it says nothing.
         if home == .search { focusRingType = .none }
         delegate = self
         target = self
         action = #selector(changed)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func fitPlaceholder() {
+        guard let cell = cell as? NSSearchFieldCell else { return }
+        let tip = findKey.map { ClipboardTipDrawing.size($0.shown).width + 2 * ClipboardDesign.Gap.tip } ?? 0
+        let room = cell.searchTextRect(forBounds: bounds).width - tip
+        let hint = fullPlaceholder.size().width <= room ? fullPlaceholder : compactPlaceholder
+        if placeholderAttributedString != hint { placeholderAttributedString = hint }
+    }
+    var shortcutTips: [ClipboardTipAnchor] {
+        findKey.map { [ClipboardTipAnchor(rect: bounds, key: $0, inside: (cell as? NSSearchFieldCell)?.searchTextRect(forBounds: bounds))] } ?? []
+    }
+    var hoverTips: [ClipboardTipAnchor] { shortcutTips }
+    var tipKind: ClipboardTipKind { .field }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hoverArea.map(removeTrackingArea)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if event.trackingArea === hoverArea { ClipboardShortcutTips.shared.hover(self) }
+    }
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if event.trackingArea === hoverArea { ClipboardShortcutTips.shared.unhover(self) }
+    }
     func controlTextDidChange(_ obj: Notification) { report() }
     @objc private func changed() { report() }
     private func report() {
@@ -129,57 +197,42 @@ final class ClipboardSearchField: NSSearchField, NSSearchFieldDelegate {
         onChange?()
     }
 
-    /// The keyboard to the search, with its text selected so typing replaces it (F, ⌘F), or the
-    /// caret at its end.
     func focus(selectingAll: Bool) {
         window?.makeFirstResponder(self)
         let length = stringValue.utf16.count
         currentEditor()?.selectedRange = selectingAll ? NSRange(location: 0, length: length) : NSRange(location: length, length: 0)
     }
 
-    /// Empty, and nothing left to undo: typing from before, undone against the empty search, would
-    /// throw. The undo is its window's, given by the container (the closed drawer's view has none).
     func clear(undo: UndoManager?) {
+        if let editor = currentEditor() as? NSTextView {
+            editor.unmarkText()
+            editor.string = ""
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
+        }
         stringValue = ""
         reported = ""
         undo?.removeAllActions()
     }
 }
 
-/// Select / Done: multi-select's switch (Al, 2026-10-12), one view the list owns and each container
-/// lays out (the drawer beside its tabs, where Clear… was; the window at the end of its count line).
-/// Its name is followed by the container's key in its cap, the same key both ways. Where the search
-/// holds the keyboard (the window) a click leaves it there; in the drawer it is one of the Tab stops.
-final class ClipboardSelectButton: ClipboardKeyedButton {
+final class ClipboardSelectButton: ClipboardButton {
     private let keymap: ClipboardKeymap
-    /// A click: the list switches marking on or off, as the key does.
     var onPress: (() -> Void)?
-    /// As wide as its wider title, so turning into Done never moves or cuts it.
     private(set) var preferredWidth: CGFloat = 0
 
     init(keymap: ClipboardKeymap, home: ClipboardKeyboardHome) {
         self.keymap = keymap
         super.init(frame: .zero)
-        bezelStyle = home == .search ? .accessoryBarAction : .inline
-        if home == .search {
-            showsBorderOnlyWhileMouseInside = true
-            font = .systemFont(ofSize: 11, weight: .medium)
-        }
         refusesFirstResponder = home == .search
         target = self
         action = #selector(pressed)
-        preferredWidth = [false, true].map { on -> CGFloat in
-            keymap.keyed(Self.name(on), .selecting).apply(to: self)
-            sizeToFit()
-            return ceil(frame.width) + (home == .search ? 6 : 0)
-        }.max() ?? 0
+        preferredWidth = width(fitting: [Self.name(false), Self.name(true)])
         reflect(.off)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private static func name(_ on: Bool) -> String { on ? "Done" : "Select" }
 
-    /// Select while marking is off, Done while it is on; its help and VoiceOver say so with the key.
     func reflect(_ marking: ClipboardMarking) {
         keyedTitle = keymap.keyed(Self.name(marking.isOn), .selecting)
         toolTip = keymap.help(marking.isOn ? "Done selecting" : "Select several items", .selecting)
@@ -187,79 +240,95 @@ final class ClipboardSelectButton: ClipboardKeyedButton {
     @objc private func pressed() { onPress?() }
 }
 
-/// Where the image-text reader's note shows: in a label of its own, in place of what that label
-/// says otherwise (the drawer's Quick Look hint), or after the count (the window).
 enum ClipboardIndexingPlacement {
     case ownLabel, appendedToCount
 }
 
-/// "N of M items", the image-text reader's note, and the empty list's words, for both containers.
 final class ClipboardCountLine {
-    /// *n of x items*; resting the pointer on it shows the disk as one bar.
     let count = ClipboardCountLabel(labelWithString: "")
-    /// The note's own label (`.ownLabel`): `resting` while the reader has nothing to say.
     let note = NSTextField(labelWithString: "")
+    let queryNote = NSTextField(labelWithString: "")
     let empty = NSTextField(wrappingLabelWithString: "Copy something to begin")
-    /// 💾⚠️ before the count while the history's storage budget is under 1 GB.
     let storage = ClipboardStorageWarning()
-    /// The width the warning takes before the count, with its gap: 0 while it hides.
     var storageWidth: CGFloat { storage.isHidden ? 0 : ClipboardStorageWarning.side + 4 }
     let placement: ClipboardIndexingPlacement
-    /// Its keys in caps: *Quick Look* [Space] · [⌃⌥Space].
     var resting: (text: ClipboardHint, help: String?) = (ClipboardHint([]), nil)
-    /// What the note says, as plain text.
+    var restingCompact: ClipboardHint?
     var noteText: String { noteHint.plain }
     private var noteHint = ClipboardHint([])
+    private var showsResting = false
 
     init(placement: ClipboardIndexingPlacement) {
         self.placement = placement
         count.font = .systemFont(ofSize: 11)
         count.textColor = .secondaryLabelColor
-        // The window's count shares its row with Select: a long reader's note wraps, never cut short.
         count.usesSingleLineMode = false
         count.cell?.wraps = true
         count.lineBreakMode = .byWordWrapping
         count.maximumNumberOfLines = 2
         note.font = .systemFont(ofSize: 11, weight: .medium)
         note.textColor = .secondaryLabelColor
-        // A narrow drawer wraps the note onto as many lines as it needs rather than cutting it short.
         note.usesSingleLineMode = false
         note.cell?.wraps = true
         note.lineBreakMode = .byWordWrapping
         note.maximumNumberOfLines = 0
+        queryNote.isHidden = true
+        queryNote.font = .systemFont(ofSize: 11, weight: .semibold)
+        queryNote.textColor = .controlAccentColor
+        queryNote.lineBreakMode = .byTruncatingTail
         empty.alignment = .center
         empty.textColor = .secondaryLabelColor
-        // A click on the empty list's words must not take the keyboard.
         empty.isSelectable = false
     }
 
-    /// `shown` of `entries` are listed.
-    func show(_ shown: Int, of entries: [ClipboardEntry]) {
+    private func showNote(_ hint: ClipboardHint) {
+        noteHint = hint
+        note.attributedStringValue = hint.attributed(font: note.font!, color: .secondaryLabelColor)
+        note.setAccessibilityLabel(hint.spoken)
+    }
+
+    func fitNote(width: CGFloat) {
+        guard showsResting, let compact = restingCompact else { return }
+        let fits = resting.text.attributed(font: note.font!, color: .secondaryLabelColor).size().width <= width - 4
+        let hint = fits ? resting.text : compact
+        if hint != noteHint { showNote(hint) }
+    }
+
+    func show(_ shown: Int, of entries: [ClipboardEntry], query: String = "") {
         let indexing = ClipboardIndexingNote(entries)
         let items = "\(shown) of \(entries.count) items"
+        let words = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let filtered = !words.isEmpty
+        let short = words.count > 28 ? String(words.prefix(27)) + "…" : words
+        let search = "Search: “\(short)”"
+        let full = "Search: “\(words)”"
         switch placement {
         case .ownLabel:
             count.stringValue = items
-            noteHint = indexing.map { ClipboardHint($0.text) } ?? resting.text
-            note.attributedStringValue = noteHint.attributed(font: note.font!, color: .secondaryLabelColor)
-            note.setAccessibilityLabel(noteHint.spoken)
+            showsResting = indexing == nil
+            showNote(indexing.map { ClipboardHint($0.text) } ?? resting.text)
             note.toolTip = indexing?.help ?? resting.help
+            note.isHidden = filtered
+            queryNote.isHidden = !filtered
+            queryNote.stringValue = search
+            queryNote.setAccessibilityLabel(full)
+            queryNote.toolTip = full
         case .appendedToCount:
-            count.stringValue = ([items] + (indexing.map { [$0.text] } ?? [])).joined(separator: " · ")
-            count.toolTip = indexing?.help
+            let counts = [items] + (indexing.map { [$0.text] } ?? [])
+            count.stringValue = ((filtered ? [search] : []) + counts).joined(separator: " · ")
+            count.textColor = filtered ? .controlAccentColor : .secondaryLabelColor
+            count.toolTip = filtered ? ([full] + counts).joined(separator: " · ") : indexing?.help
         }
-        empty.stringValue = entries.isEmpty ? "Copy something to begin" : "No matching items"
+        count.setAccessibilityLabel(filtered ? "\(full), \(items)" : count.stringValue)
+        empty.stringValue = filtered ? "No matches for “\(short)”" : entries.isEmpty ? "Copy something to begin" : "No matching items"
+        empty.setAccessibilityLabel(filtered ? "No matches for “\(words)”" : empty.stringValue)
         empty.isHidden = shown > 0
     }
 }
 
-/// 🚨 Deleting for good, asked and done alike in the drawer and the window: one wording for each
-/// question (Al, 2026-10-11), answered by keys in the container's own labels.
 enum ClipboardDeletion {
     case one
-    /// The cards marked for a multi-select delete (Delete N…), all of them shown.
     case marked(count: Int)
-    /// The menu bar's Clear History: the whole history, shown or not.
     case all(count: Int)
 
     var question: String {
@@ -269,7 +338,6 @@ enum ClipboardDeletion {
         case .all(let count): return count == 1 ? "Delete the one clipboard item?" : "Delete all \(count) clipboard items?"
         }
     }
-    /// What it removes and what it keeps, where there is room to say so (not in an armed row).
     var consequence: String {
         switch self {
         case .one: return "🚨 This removes the item from ClipEdge, its saved history and preview copies. If it is on the clipboard, that is cleared too. Original files stay where they are. This cannot be undone."
@@ -278,14 +346,11 @@ enum ClipboardDeletion {
         case .all: return "🚨 This removes every item in ClipEdge's history, not only the ones shown, with its saved copies and preview files. It cannot be undone. Original files stay where they are. If the clipboard holds an item from the history, it is cleared too."
         }
     }
-    /// The key that answers it, in its cap: "[⌘⌫] again deletes"; `spoken` is how VoiceOver says it.
-    /// The same for one item and for a selection. Esc keeping it goes unsaid (vault rule, 2026-10-16).
     func keys(confirm: ClipboardKeyLabel) -> ClipboardHint {
         ClipboardHint([.key(confirm), .words(" again deletes")])
     }
 }
 
-/// What the image-text reader is doing, for the line beside the item count.
 enum ClipboardIndexingNote: Equatable {
     case reading, failed(String)
     init?(_ entries: [ClipboardEntry]) {

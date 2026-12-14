@@ -1,16 +1,11 @@
 import AppKit
 
-/// Multi-select's marks (Al, 2026-10-12): the pure transitions the drawer and the ⌥⌘\ window share
-/// (Select / Done, a click or ⌘-click, a ⇧-click range, ⇧↑ / ⇧↓, Select all / none, pruning to what
-/// the list shows), the rule that marks are always among the shown entries in their order, and the
-/// wording of the delete that asks about them. Made-up identifiers and entries only.
 @main enum MarkingTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
         assertions += 1
         guard condition() else { fatalError("FAIL: \(message)") }
     }
-    /// Six entries as a list shows them, newest first.
     private static let ids = (0..<6).map { _ in UUID() }
     private static var a: UUID { ids[0] }
     private static var b: UUID { ids[1] }
@@ -106,8 +101,6 @@ import AppKit
         check(marks.pruned(to: ids) == marks, "pruning to the same list changes nothing")
     }
 
-    /// Whatever the order of clicks, keys, searches and tab changes, marks stay among what is shown,
-    /// in its order, without repeats, and the anchor is shown or nil.
     private static func invariants() {
         var seed: UInt64 = 0x5EED_C11B
         func next(_ bound: Int) -> Int {
@@ -126,7 +119,6 @@ import AppKit
             case 3: marking = marking.togglingAll(shown: shown)
             case 4: marking = marking.switched
             default:
-                // A search or a tab change: some of the entries, still newest first.
                 shown = ids.filter { _ in next(3) != 0 }
                 marking = marking.pruned(to: shown)
                 if !shown.contains(chosen), let first = shown.first { chosen = first }
@@ -150,7 +142,6 @@ import AppKit
         check(ClipboardMarking.off.markedEntries(entries).isEmpty, "with marking off, nothing is acted on")
     }
 
-    /// 🚨 One wording for the multi-select delete in both containers, answered by their own keys.
     private static func deletionWording() {
         let three = ClipboardDeletion.marked(count: 3), one = ClipboardDeletion.marked(count: 1)
         check(three.question == "Delete 3 items permanently?" && one.question == "Delete 1 item permanently?", "the question counts the selected items")

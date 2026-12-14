@@ -1,9 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source tools/release-kit-sources.sh
 [[ -x .build/ClipEdge.app/Contents/MacOS/ClipEdge ]] || tools/build.sh
 mkdir -p .build
-xcrun swiftc InstallSupport.swift tools/Installer.swift -o .build/installer -framework AppKit
+xcrun swiftc ${release_kit_sources[@]+"${release_kit_sources[@]}"} InstallSupport.swift tools/Installer.swift -o .build/installer -framework AppKit
 stage=$(mktemp -d .build/install-source.XXXXXX)
 ditto .build/ClipEdge.app "$stage/ClipEdge.app"
 receipt="$PWD/.build/install-$(date +%Y%m%d-%H%M%S)-$$.json"

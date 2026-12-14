@@ -1,8 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// Pure policy checks. No event is posted, no tap is installed, and no clipboard
-/// is read. Real OS delivery is verified separately with the installed app.
 @main enum PasteDeliveryTests {
     static func main() {
         var assertions = 0

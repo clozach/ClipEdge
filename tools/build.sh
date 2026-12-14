@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source tools/release-kit-sources.sh
 if [[ $(uname -s) != Darwin ]] || ! xcrun --find swiftc >/dev/null 2>&1; then
     echo 'Install Apple Command Line Tools with xcode-select --install, then retry.' >&2
     exit 1
@@ -8,7 +9,7 @@ fi
 version=$(tr -d '[:space:]' < VERSION)
 [[ $version =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "VERSION must look like 2.1 or 2.1.0; found '$version'." >&2; exit 1; }
 mkdir -p .build
-xcrun swiftc tools/publisher/Identity.swift tools/publisher/IdentityMain.swift -o .build/content-identity
+xcrun swiftc ${release_identity_sources[@]+"${release_identity_sources[@]}"} tools/publisher/IdentityMain.swift -o .build/content-identity
 content_fingerprint=$(.build/content-identity "$PWD")
 bundle_stage=$(mktemp -d .build/bundle.XXXXXX)
 trap 'rm -rf "$bundle_stage"' EXIT
@@ -18,7 +19,8 @@ binaries=()
 for arch in "${archs[@]}"; do
     case "$arch" in arm64|x86_64) ;; *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; esac
     binary="$bundle_stage/ClipEdge-$arch"
-    xcrun swiftc -swift-version 5 -target "$arch-apple-macos14.0" -O *.swift -o "$binary" -framework AppKit -framework QuickLookUI -framework Vision -framework Carbon -framework QuickLookThumbnailing -framework AVFoundation
+    echo "compiling ClipEdge for $arch" >&2
+    xcrun swiftc ${release_kit_sources[@]+"${release_kit_sources[@]}"} -swift-version 5 -target "$arch-apple-macos14.0" -O *.swift -o "$binary" -framework AppKit -framework QuickLookUI -framework Vision -framework Carbon -framework QuickLookThumbnailing -framework AVFoundation
     binaries+=("$binary")
 done
 lipo -create "${binaries[@]}" -output "$bundle_stage/ClipEdge.app/Contents/MacOS/ClipEdge"
@@ -45,28 +47,26 @@ if [[ -f Resources/AppIcon.icns ]]; then
         /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string AppIcon.icns' "$bundle_stage/$icon_bundle/Contents/Info.plist"
     done
 fi
-# Only a published release names an update feed. A source build never replaces
-# itself; the canonical maintainer build separately checks publication status.
 if [[ -n ${CLIPEDGE_UPDATE_FEED:-} ]]; then
     /usr/libexec/PlistBuddy -c "Add :ClipEdgeUpdateFeed string $CLIPEDGE_UPDATE_FEED" "$bundle_stage/ClipEdge.app/Contents/Info.plist"
 fi
-# Maintainer capabilities are absent from public exports and from every release build.
+if [[ -n ${CLIPEDGE_UPDATE_FEED:-} && -n ${RELEASE_KIT_UPDATE_KEY:-} ]]; then
+    /usr/libexec/PlistBuddy -c "Add :ClipEdgeUpdateSigningKey string $RELEASE_KIT_UPDATE_KEY" "$bundle_stage/ClipEdge.app/Contents/Info.plist"
+fi
 if [[ -z ${CLIPEDGE_UPDATE_FEED:-} && -f tools/publisher.sh ]]; then
     repository_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
     repository_origin=$(git remote get-url origin 2>/dev/null || true)
     if [[ "$PWD" == "$repository_root/projects/clipedge/src" ]] &&
        [[ "$repository_origin" == 'git@github.com:clozach/amaanah.git' || "$repository_origin" == 'https://github.com/clozach/amaanah.git' ]]; then
+        bash tools/ask/build.sh "$bundle_stage/ClipEdge.app/Contents/Resources/Ask"
         /usr/libexec/PlistBuddy -c 'Add :ClipEdgePublisherEnabled bool true' "$bundle_stage/ClipEdge.app/Contents/Info.plist"
         /usr/libexec/PlistBuddy -c "Add :ClipEdgePublisherTool string $PWD/tools/publisher.sh" "$bundle_stage/ClipEdge.app/Contents/Info.plist"
     fi
 fi
-# Carry the MIT notice with binary distributions as well as source.
 if [[ -f LICENSE ]]; then
     mkdir -p "$bundle_stage/ClipEdge.app/Contents/Resources"
     cp LICENSE "$bundle_stage/ClipEdge.app/Contents/Resources/LICENSE"
 fi
-# A stable certificate keeps macOS's Accessibility grant valid across rebuilds.
-# Ad-hoc signatures identify each build by its changing code hash instead.
 signing_identity=${CLIPEDGE_SIGN_IDENTITY:-}
 if [[ -z "$signing_identity" ]]; then
     signing_identities=()
@@ -82,7 +82,6 @@ codesign --force --sign "$signing_identity" ${CLIPEDGE_SIGN_FLAGS:-} --identifie
 codesign --verify --strict "$bundle_stage/ClipEdge.app"
 [[ "$(.build/content-identity "$PWD")" == "$content_fingerprint" ]] || { echo 'Source changed during compilation; build again before installing.' >&2; exit 1; }
 if [[ -e .build/ClipEdge.app ]]; then
-    # Keep the prior bundle intact for rollback (and any still-running process).
     rm -rf .build/ClipEdge.previous.app
     mv .build/ClipEdge.app .build/ClipEdge.previous.app
 fi

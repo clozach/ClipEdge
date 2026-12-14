@@ -1,8 +1,6 @@
 import AppKit
 import Carbon
 
-/// Acquire a replacement before releasing the old shortcut. Tests inject a
-/// registrar instead of reserving combinations in the running OS.
 final class ClipboardHotKey {
     enum Registration { case registered(cancel: () -> Void), failed(OSStatus) }
     typealias Registrar = (UInt32, NSEvent.ModifierFlags, @escaping () -> Void) -> Registration
@@ -54,8 +52,6 @@ final class ClipboardHotKey {
     }
 }
 
-/// Each Carbon handler consumes only its own ID. A local monitor exists only
-/// after successful global registration, never as a partial conflict fallback.
 private final class NativeRegistration {
     private static var nextID: UInt32 = 0
     private let id: UInt32

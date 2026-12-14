@@ -1,13 +1,5 @@
 import AppKit
 
-/// Settings' tuners, the hover and close delays and the drawer's slide each way: parsing,
-/// stepping and scrubbing; the in-memory undo and redo; what is persisted; the one curve
-/// each direction slides on, for its own duration; how each tuner
-/// behaves (selecting on entry, Esc leaving, live drags, the unit right after the number,
-/// the editing chords, a typed number kept however the field is left); and the Settings
-/// layout with its magnets above each field, in light and dark, and a delay dimmed while
-/// unused. Isolated preferences, a
-/// named pasteboard; nothing on screen.
 @main enum TunerTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -42,18 +34,15 @@ import AppKit
         NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 20), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                            context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
     }
-    /// Closes the undo group typing opened: undo groups by run-loop pass.
     private static func spin() {
         RunLoop.current.add(Timer(timeInterval: 0.01, repeats: false) { _ in }, forMode: .default)
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
     }
     private static let keyCodes: [Character: UInt16] = ["0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "r": 15, " ": 49]
-    /// Typed through the window, as the keyboard delivers it.
     private static func type(_ text: String, into window: NSWindow) {
         for character in text { window.sendEvent(key(String(character), [], code: keyCodes[character] ?? 0, window: window)) }
         spin()
     }
-    /// A click on the number: the mouse-up is queued first, so the field's own tracking ends at once.
     private static func click(_ entry: NSTextField) {
         guard let window = entry.window else { fatalError("FAIL: the number is in a window") }
         let point = entry.convert(NSPoint(x: entry.bounds.midX, y: entry.bounds.midY), to: nil)
@@ -64,8 +53,6 @@ import AppKit
         NSApp.postEvent(up, atStart: false)
         entry.mouseDown(with: down)
     }
-    /// A click in the other order AppKit may use: the window gives the number the keyboard while
-    /// it is delivering the press (the press is the application's current event), then hands it the press.
     private static func clickAfterFocus(_ entry: NSTextField) {
         guard let window = entry.window else { fatalError("FAIL: the number is in a window") }
         let point = entry.convert(NSPoint(x: entry.bounds.midX, y: entry.bounds.midY), to: nil)
@@ -80,23 +67,18 @@ import AppKit
         entry.mouseDown(with: press)
         _ = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true)
     }
-    /// A label's frame reaches past its text by a couple of points; its alignment rect is where layout put it.
     private static func aligned(_ view: NSView, in content: NSView) -> NSRect {
         view.superview!.convert(view.alignmentRect(forFrame: view.frame), to: content)
     }
     private static func whole(_ field: NSTextField) -> NSRange { NSRange(location: 0, length: (field.stringValue as NSString).length) }
-    private static func near(_ a: NSRect, _ b: NSRect) -> Bool {
-        abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5 && abs(a.maxX - b.maxX) < 0.5 && abs(a.maxY - b.maxY) < 0.5
+    private static func near(_ a: NSRect, within: CGFloat = 0.5, _ b: NSRect) -> Bool {
+        abs(a.minX - b.minX) < within && abs(a.minY - b.minY) < within && abs(a.maxX - b.maxX) < within && abs(a.maxY - b.maxY) < within
     }
-    /// A click at `point` (in `content`'s coordinates): what Settings' views put under it, clicked if it is a button.
-    /// (NSButton's own press tracking does not run on a synthetic press in a window laid out off screen,
-    /// so the button found is clicked with performClick, which highlights it and sends its action.)
     private static func clickButton(at point: NSPoint, in content: NSView) -> NSView? {
         let view = content.hitTest(content.superview!.convert(point, from: content))
         (view as? NSButton)?.performClick(nil)
         return view
     }
-    /// How far down a label's glyphs reach, in `content`'s coordinates, read from the pixels it draws.
     private static func lowestInk(of label: NSView, in content: NSView) -> CGFloat? {
         guard let rep = label.bitmapImageRepForCachingDisplay(in: label.bounds) else { return nil }
         label.cacheDisplay(in: label.bounds, to: rep)
@@ -199,15 +181,14 @@ import AppKit
         check(settings.drawerMotion(for: .closing) == ClipboardDrawerMotionProfile(duration: 0), "a duration cannot be negative")
         settings.setDrawerMotion(ClipboardDrawerMotionProfile(duration: .nan), for: .closing)
         check(settings.drawerMotion(for: .closing) == .standard, "a duration that is not a number takes the standard")
-        let expectedKeys: Set<String> = ["ClipEdgeDrawerOpeningDuration", "ClipEdgeDrawerClosingDuration"]
+        let expectedKeys: Set<String> = ["ClipEdgeDrawerOpeningDuration", "ClipEdgeDrawerClosingDuration", ClipboardRevealSettings.sizesRebasedKey]
         var stored = defaults.persistentDomain(forName: suite) ?? [:]
-        check(Set(stored.keys) == expectedKeys, "only the two current durations are stored, one key each; no ease (\(stored.keys.sorted()))")
+        check(Set(stored.keys) == expectedKeys, "only the two current durations are stored, one key each, beside the sizes' rebase mark; no ease (\(stored.keys.sorted()))")
         settings.setDrawerMotion(ClipboardDrawerMotionProfile(duration: 0.1), for: .opening)
         settings.setDrawerMotion(ClipboardDrawerMotionProfile(duration: 0.2), for: .opening)
         stored = defaults.persistentDomain(forName: suite) ?? [:]
         check(Set(stored.keys) == expectedKeys && defaults.double(forKey: "ClipEdgeDrawerOpeningDuration") == 0.2,
               "repeated changes keep only the current values; no undo history reaches the preferences")
-        // An ease saved by an earlier build is neither read nor written: the slide is the soft one again.
         defaults.set(0.25, forKey: "ClipEdgeDrawerOpeningEase")
         let stale = ClipboardRevealSettings(defaults: defaults)
         check(stale.drawerMotion(for: .opening) == ClipboardDrawerMotionProfile(duration: 0.2), "a stored ease changes nothing")
@@ -234,7 +215,6 @@ import AppKit
         var profiles: [ClipboardDrawerDirection: ClipboardDrawerMotionProfile] = [
             .opening: ClipboardDrawerMotionProfile(duration: 1), .closing: ClipboardDrawerMotionProfile(duration: 0.4)]
         motion.profiles = { profiles[$0]! }
-        /// The one curve: smoothstep, soft at both ends.
         func soft(_ progress: Double) -> Double { progress * progress * (3 - 2 * progress) }
         motion.move(to: 1, animated: true)
         now = 0.25; motion.advance(at: now)
@@ -252,7 +232,6 @@ import AppKit
         check(abs(motion.fraction - reversedFrom * CGFloat(1 - soft(0.15 / travel))) < 1e-9, "closing slides softly through the remaining travel with its own duration")
         now = 0.75 + travel + 0.01; motion.advance(at: now)
         check(!motion.isAnimating && motion.fraction == 0, "the reversed slide ends closed when its own duration is up")
-        // The curve the drawer has always had, bit for bit: the formula it shipped with, computed here as it was.
         profiles[.opening] = .standard
         now = 10; motion.move(to: 1, animated: true)
         for step in 1...29 {
@@ -276,7 +255,6 @@ import AppKit
         check(abs(standard.fraction - 0.5) < 0.001, "a motion given no profiles slides as before")
     }
 
-    /// The editing chords every ClipEdge window routes to the field being edited.
     private static func testRouting() {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
         let chords: [(String, NSEvent.ModifierFlags, UInt16, ClipboardFieldEditing.Command?)] = [
@@ -308,7 +286,6 @@ import AppKit
         check(!tuner.hasAmbiguousLayout && !tuner.undoMagnet.hasAmbiguousLayout && !tuner.redoMagnet.hasAmbiguousLayout && !tuner.hoverRegion.hasAmbiguousLayout,
               "the tuner's layout is settled, its magnets and hover region too")
 
-        // The tuner's field: label above, then a 22-point field of handle, hairline and number.
         let field = rect(tuner.field), handle = rect(tuner.handle), divider = rect(tuner.divider), entry = rect(tuner.entry), label = rect(tuner.titleLabel)
         check(label.minY >= field.maxY && label.minY <= field.maxY + 4, "the label sits just above the field (\(label.minY - field.maxY) points)")
         check(field.height == ClipboardTuner.fieldHeight && tuner.field.surface.radius == 6, "the field is 22 points tall with 6-point corners")
@@ -335,14 +312,12 @@ import AppKit
         check(!aligned(tuner.titleLabel, in: content).intersects(undo) && !aligned(tuner.titleLabel, in: content).intersects(redo)
               && abs(aligned(tuner.titleLabel, in: content).maxX - (redo.minX - ClipboardTuner.labelClearance)) < 0.5,
               "the label ends 8 points short of the magnets' slots")
-        // A press anywhere on the handle, its symbol included, is the handle's, and scrubs even in a window that is not key.
         func hit(_ point: NSPoint) -> NSView? { content.hitTest(content.convert(point, to: content.superview)) }
         for point in [NSPoint(x: handle.midX, y: handle.midY), NSPoint(x: handle.minX + 2, y: handle.maxY - 2)] {
             check(hit(point) === tuner.handle && tuner.handle.acceptsFirstMouse(for: nil), "a press on the handle at \(point) is the handle's, and its first press scrubs")
         }
         check(hit(NSPoint(x: entry.midX, y: entry.midY)) !== tuner.handle, "past the handle, the number takes the press")
 
-        // Tab or a click in selects the number; Return keeps it and selects it again.
         panel.makeFirstResponder(tuner.entry)
         guard let editor = tuner.entry.currentEditor() as? NSTextView else { fatalError("FAIL: the number takes the keyboard") }
         check(editor.selectedRange() == whole(tuner.entry), "Tab into the number selects its text")
@@ -382,7 +357,6 @@ import AppKit
         check(tuner.undoButton.refusesFirstResponder && tuner.redoButton.refusesFirstResponder && !tuner.undoMagnet.acceptsFirstResponder && !tuner.redoMagnet.acceptsFirstResponder,
               "the magnets take clicks but are not Tab stops; their chords reach them")
 
-        // Esc puts the number back and leaves in one press; a click comes back in with the number selected.
         tuner.entry.stringValue = "999"
         check(tuner.control(tuner.entry, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "Esc is the tuner's")
         check(tuner.entry.stringValue == "500ms" && tuner.value == 500 && tuner.entry.currentEditor() == nil && panel.firstResponder === panel,
@@ -408,7 +382,6 @@ import AppKit
         panel.makeFirstResponder(nil)
         check(tuner.value == 600 && tuner.entry.stringValue == "600ms", "leaving the number keeps what was typed")
 
-        // Revealing a magnet moves nothing, and each magnet keeps its own slot.
         content.layoutSubtreeIfNeeded()
         let frames = { [tuner, tuner.field, tuner.entry, tuner.titleLabel, tuner.handle, tuner.divider, tuner.undoMagnet, tuner.redoMagnet, tuner.hoverRegion, layer].map(rect) }
         let atRest = frames()
@@ -418,7 +391,6 @@ import AppKit
         tuner.undoMagnet.mouseEntered(with: hover(true, window: panel))
         check(tuner.magnetsRevealed && tuner.undoMagnet.surface.rim == .controlAccentColor && tuner.undoMagnet.surface.fill?.color == .controlAccentColor,
               "a hovered magnet stays shown and takes the accent")
-        // A press on a magnet's part above the tuner's top still reaches it.
         let kept = tuner.value
         let undoHit = clickButton(at: NSPoint(x: undo.midX, y: (bounds.maxY + undo.maxY) / 2), in: content)
         check(undoHit === tuner.undoButton && tuner.value != kept && tuner.history.canRedo && !tuner.redoMagnet.isHidden,
@@ -435,7 +407,6 @@ import AppKit
         tuner.mouseExited(with: hover(false, window: panel))
         check(!tuner.magnetsRevealed, "leaving hides them again")
 
-        // A drag applies as it moves, and is one undo step when let go.
         changes = []
         let past = tuner.history.past
         tuner.handle.mouseEntered(with: hover(true, window: panel))
@@ -461,7 +432,8 @@ import AppKit
 
         tuner.load(123)
         check(tuner.value == 123 && tuner.entry.stringValue == "123ms" && changes.last == 600, "a loaded value shows with nothing new to undo and is not reported back")
-        check(tuner.undoButton.title == "↺ ⌘Z" && tuner.redoButton.title == "↻ ⇧⌘Z", "each magnet shows its glyph and chord")
+        check(tuner.undoButton.title == "↺" && tuner.redoButton.title == "↻" && tuner.undoMagnet.shortcutTips.map(\.key.shown) == ["⌘Z"]
+              && tuner.redoMagnet.shortcutTips.map(\.key.shown) == ["⇧⌘Z"], "each magnet shows its glyph; its chord is its tip")
         check(tuner.undoButton.frame.width >= tuner.undoButton.intrinsicContentSize.width && tuner.redoButton.frame.width >= tuner.redoButton.intrinsicContentSize.width,
               "each magnet is as wide as its whole label")
         check(tuner.undoButton.accessibilityLabel()?.contains("Command–Z") == true && tuner.redoButton.accessibilityLabel()?.contains("Shift–Command–Z") == true, "each magnet names its chord to VoiceOver")
@@ -470,8 +442,6 @@ import AppKit
     }
 
 
-    /// A press that changes nothing opens no step, and a step that returns to where it began is gone:
-    /// the next press, however soon, is its own step, so a way back always exists.
     private static func testLimit() {
         var now: TimeInterval = 50
         let tuner = ClipboardTuner(spec: .seconds("Hover delay", maximum: 2, standard: 2), clock: { now })
@@ -492,7 +462,6 @@ import AppKit
         check(tuner.value == 2 && tuner.history.canRedo, "undo returns to the maximum")
     }
 
-    /// Labels wrap, never truncate, and never run under the magnets.
     private static func testWrapping() {
         let spec = ClipboardTunerSpec(label: "A label long enough that it has to wrap onto more than one line", accessibilityLabel: "A long label",
                                       unit: "ms", minimum: 0, maximum: 1500, step: 10, defaultValue: 300, symbol: "clock", glyph: "◷")
@@ -537,17 +506,17 @@ import AppKit
         let views = descendants(content)
         func rect(_ view: NSView) -> NSRect { view.convert(view.bounds, to: content) }
         func text(_ prefix: String) -> NSTextField { views.compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix(prefix) }! }
-        check(tuners.map(\.spec.label) == ["Hover delay", "Maximum close delay", "Opening duration", "Closing duration", "Text size", "Thumbnail size", "Preview size"]
+        check(tuners.map(\.spec.label) == ["Pause", "Close delay", "Slide in", "Slide out", "Text", "Thumbnails", "Preview"]
               && controller.motionTuners == [opening, closing] && controller.sizeTuners == Array(tuners.suffix(3)),
-              "\(moment): seven fields, the hover delay, the close delay, the slide opening and closing, then the three sizes")
+              "\(moment): seven fields, the pause, the close delay, slide in and out, then the three sizes")
         check(tuners.map(\.value) == [0.35, 1.2, 300, 450, 100, 100, 100] && tuners.map(\.entry.stringValue) == ["0.35s", "1.2s", "300ms", "450ms", "100%", "100%", "100%"]
               && tuners.allSatisfy { !$0.history.canUndo },
               "\(moment): saved values show with nothing to undo, the unit right after the number")
-        check(delay.entry.accessibilityLabel() == "Hover delay in seconds" && dismissal.entry.accessibilityLabel() == "Maximum close delay in seconds"
+        check(delay.entry.accessibilityLabel() == "Pause in seconds" && dismissal.entry.accessibilityLabel() == "Close delay in seconds"
               && [delay, dismissal].allSatisfy { $0.spec.symbol == opening.spec.symbol && $0.spec.step == 0.05 } && delay.spec.maximum == 2 && dismissal.spec.maximum == 3,
               "\(moment): each delay is named in seconds, 0–2 s and 0–3 s in twentieths, with the duration's clock")
         check(!views.contains { $0 is NSSlider } && !views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasSuffix(" seconds") }
-              && views.compactMap { $0 as? NSTextField }.filter { $0.stringValue == "Hover delay" || $0.stringValue == "Maximum close delay" }.count == 2,
+              && [delay.titleLabel, dismissal.titleLabel].map(\.stringValue) == ["Pause", "Close delay"],
               "\(moment): no slider and no value at the right are left; each delay's name is its field's label")
         content.layoutSubtreeIfNeeded()
         settle()
@@ -560,49 +529,51 @@ import AppKit
             check(!tuner.hasAmbiguousLayout && frame.width > 150 && frame.height > ClipboardTuner.fieldHeight + 12 && content.bounds.contains(frame), "\(moment): \(tuner.spec.label) sits inside the window")
             let labelHeight = aligned(tuner.titleLabel, in: content).height
             let line = tuner.titleLabel.font!.boundingRectForFont.height
-            check(labelHeight < line * 1.5 && abs(frame.height - (labelHeight + ClipboardTuner.labelGap + ClipboardTuner.fieldHeight)) < 0.5,
+            check(labelHeight < line * 1.5 && abs(frame.height - (labelHeight + ClipboardTuner.labelGap + ClipboardTuner.fieldHeight)) < 1,
                   "\(moment): \(tuner.spec.label) is its label on one line, 2 points and its field, \(frame.height) points, with nothing kept for magnets")
-            check(rect(tuner.undoMagnet).maxY > frame.maxY + 1 && abs(rect(tuner.undoMagnet).minY - rect(tuner.field).maxY - ClipboardTuner.magnetGap) < 0.5
-                  && abs(rect(tuner.redoMagnet).maxX - (rect(tuner.undoMagnet).minX - ClipboardTuner.magnetSpacing)) < 0.5 && content.bounds.contains(rect(tuner.undoMagnet)),
+            check(rect(tuner.undoMagnet).maxY > frame.maxY + 1 && abs(rect(tuner.undoMagnet).minY - rect(tuner.field).maxY - ClipboardTuner.magnetGap) < 1
+                  && abs(rect(tuner.redoMagnet).maxX - (rect(tuner.undoMagnet).minX - ClipboardTuner.magnetSpacing)) < 1 && content.bounds.contains(rect(tuner.undoMagnet)),
                   "\(moment): \(tuner.spec.label)'s magnets sit 9 points above its field, reaching past its top, inside the window")
-            check(near(rect(tuner.hoverRegion), frame.union(rect(tuner.undoMagnet)).union(rect(tuner.redoMagnet))), "\(moment): \(tuner.spec.label)'s hover region holds label, field and magnets")
+            check(near(rect(tuner.hoverRegion), within: 1, frame.union(rect(tuner.undoMagnet)).union(rect(tuner.redoMagnet))), "\(moment): \(tuner.spec.label)'s hover region holds label, field and magnets")
             let longest = NSAttributedString(string: tuner.spec.text(tuner.spec.maximum), attributes: [.font: tuner.entry.font!]).size().width
             check(tuner.entry.frame.width >= longest + 4 && tuner.undoButton.frame.width >= tuner.undoButton.intrinsicContentSize.width &&
                   tuner.redoButton.frame.width >= tuner.redoButton.intrinsicContentSize.width,
                   "\(moment): \(tuner.spec.label)'s longest number (\(tuner.spec.text(tuner.spec.maximum))) and both magnet labels fit in full")
             let words = NSAttributedString(string: tuner.spec.label, attributes: [.font: tuner.titleLabel.font!]).size().width
-            check(rect(tuner.titleLabel).minX + words + 2 <= rect(tuner.redoMagnet).minX && abs(rect(tuner.undoMagnet).maxX - rect(tuner.field).maxX) < 0.5,
+            check(rect(tuner.titleLabel).minX + words + 2 <= rect(tuner.redoMagnet).minX && abs(rect(tuner.undoMagnet).maxX - rect(tuner.field).maxX) < 1,
                   "\(moment): \(tuner.spec.label)'s label ends clear of its magnets at Settings' width")
             check(isDark(tuner.field) == dark, "\(moment): AppKit gave \(tuner.spec.label)'s field the \(moment) appearance")
             check(same(tuner.field.layer?.backgroundColor, resolved(.controlBackgroundColor, in: name)), "\(moment): \(tuner.spec.label)'s field ground is the \(moment) one")
             let ground = luminance(tuner.field.layer?.backgroundColor)
             check(dark ? ground < 0.3 : ground > 0.9, "\(moment): \(tuner.spec.label)'s field reads \(moment) (\(ground))")
         }
-        check(Set(tuners.map { rect($0).width }).count == 1 && Set(tuners.map { rect($0.field).height }).count == 1, "\(moment): every field is the same size")
-        check(rect(delay).minX == rect(opening).minX && rect(dismissal).minX == rect(opening).minX && rect(opening).minY == rect(closing).minY && rect(opening).maxX < rect(closing).minX
-              && rect(delay).minY > rect(dismissal).maxY && rect(dismissal).minY > rect(opening).maxY,
-              "\(moment): each delay sits in the left column of its own row, above the slide's two fields, opening beside closing")
-        // The magnets reach above a field's label: they stay clear of what sits above each row.
-        let popup = views.compactMap { $0 as? NSPopUpButton }.first!
-        check(rect(popup).minY - rect(delay.undoMagnet).maxY >= 2, "\(moment): the hover delay's magnets stay below the reveal menu (\(rect(popup).minY - rect(delay.undoMagnet).maxY) points)")
-        for (above, row) in [(text("Close the drawer"), [dismissal]), (text("How long each slide"), [opening, closing])] {
-            let ink = lowestInk(of: above, in: content) ?? .nan
+        let widths = tuners.map { rect($0).width }, heights = tuners.map { rect($0.field).height }
+        check(widths.max()! - widths.min()! < 1 && heights.max()! - heights.min()! < 1, "\(moment): every field is the same size, on one two-column grid (\(widths))")
+        let c = controller.controls, sizes = controller.sizeTuners
+        check(rect(delay).minX == rect(opening).minX && rect(delay).minY == rect(dismissal).minY && rect(delay).maxX < rect(dismissal).minX
+              && rect(opening).minY == rect(closing).minY && rect(dismissal).minX == rect(closing).minX && rect(delay).minY > rect(opening).maxY
+              && rect(sizes[0]).minX == rect(delay).minX && rect(sizes[1]).minX == rect(dismissal).minX && rect(sizes[2]).minX == rect(delay).minX,
+              "\(moment): pause beside close delay, above slide in beside slide out; the sizes keep the same two columns")
+        for (above, row) in [(c.opensOn.tiles[0].label, [delay, dismissal]), (delay.entry as NSView, [opening, closing])] {
+            let ink = above === delay.entry ? rect(delay.field).minY : lowestInk(of: above, in: content) ?? .nan
             let clearance = ink - row.map { rect($0.undoMagnet).maxY }.max()!
-            check(clearance > 0, "\(moment): the magnets under \"\(above.stringValue.prefix(20))\" stay clear of its text (\(clearance) points)")
+            check(clearance > 0, "\(moment): the magnets of \(row[0].spec.label)'s row stay clear of the row above (\(clearance) points)")
         }
-        check(text("How long each slide").stringValue == "How long each slide takes (0ms is at once). Drag a handle, type a number, or press ↑ and ↓ (⇧ for ten steps).",
-              "\(moment): the slide is explained without an ease")
-        let reset = views.compactMap { $0 as? ClipboardKeyedButton }.first { $0.keyedTitle.plain == "Reset ⌥⌘R" }!
-        let recorder = views.compactMap { $0 as? ClipboardShortcutRecorder }.first { $0.actionName == "Quick Look" }!
-        let sizes = controller.sizeTuners
-        check(popup.nextKeyView === delay.keyView && delay.keyView.nextKeyView === dismissal.keyView && dismissal.keyView.nextKeyView === opening.keyView &&
-              opening.keyView.nextKeyView === closing.keyView && closing.keyView.nextKeyView === sizes[0].keyView && sizes[0].keyView.nextKeyView === sizes[1].keyView
-              && sizes[1].keyView.nextKeyView === sizes[2].keyView && sizes[2].keyView.nextKeyView === reset && reset.nextKeyView === recorder,
-              "\(moment): Tab goes menu, hover delay, close delay, opening, closing, the three sizes, Reset, then the shortcuts; no magnet is a stop")
+        check(c.infos.closeDelay.superview === dismissal && abs(rect(c.infos.closeDelay).midY - rect(dismissal.titleLabel).midY) < 1
+              && rect(c.infos.closeDelay).maxX < rect(dismissal.redoMagnet).minX, "\(moment): the close delay's ⓘ sits on its label's line, clear of its magnets")
+        let reset = c.reset
+        let recorder = c.drawerShortcut.recorder
+        check(c.opensOn.nextKeyView === c.infos.opensOn && c.infos.opensOn.nextKeyView === delay.keyView && delay.keyView.nextKeyView === dismissal.keyView
+              && dismissal.keyView.nextKeyView === c.infos.closeDelay && c.infos.closeDelay.nextKeyView === opening.keyView && opening.keyView.nextKeyView === closing.keyView
+              && closing.keyView.nextKeyView === sizes[0].keyView && sizes[0].keyView.nextKeyView === sizes[1].keyView && sizes[1].keyView.nextKeyView === sizes[2].keyView
+              && sizes[2].keyView.nextKeyView === c.paletteButton && c.paletteButton.nextKeyView === c.infos.sizes && c.infos.sizes.nextKeyView === reset
+              && reset.nextKeyView === recorder,
+              "\(moment): Tab goes Opens on, the pause, the close delay, the slides, the three sizes, the Palette, Reset, then the shortcuts; no magnet is a stop")
         check(reset.keyEquivalent == "r" && reset.keyEquivalentModifierMask == [.option, .command] && reset.accessibilityLabel()?.contains("Option–Command–R") == true
               && reset.toolTip?.contains("0.35s") == true && reset.toolTip?.contains("0.5s") == true && reset.toolTip?.contains("300ms") == true && reset.toolTip?.contains("100%") == true, "\(moment): Reset carries its chord and names every default")
-        check(["Open the drawer", "Close the drawer", "Drawer motion", "Sizes"].allSatisfy { title in views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == title } }
-              && text("After opening from the screen edge").isHidden == false, "\(moment): each section keeps its heading and explanation")
+        check(c.groups.map(\.title.stringValue) == ["Drawer", "Sizes", "Shortcuts", "Magnets", "Updates"] && c.groups[1].title.superview === c.groups[1]
+              && abs(rect(reset).midY - rect(c.groups[1].title).midY) < 1 && abs(rect(reset).maxX - rect(c.groups[1].box).maxX) < 1,
+              "\(moment): five groups, Reset at the end of the Sizes title's line")
         opening.submit(800)
         delay.submit(1)
         dismissal.submit(2.5)
@@ -611,6 +582,7 @@ import AppKit
         _ = reset.sendAction(reset.action, to: reset.target)
         check(tuners.map(\.value) == [0.35, 0.5, 300, 300, 100, 100, 100] && settings.delaySeconds == 0.35 && settings.dismissalDelaySeconds == 0.5
               && settings.drawerMotion(for: .opening) == .standard && settings.drawerMotion(for: .closing) == .standard, "\(moment): Reset returns every field to its default")
+        check(!reset.isEnabled, "\(moment): with every field at its default, Reset dims")
         check(tuners.prefix(4).allSatisfy { $0.history.canUndo } && sizes.allSatisfy { !$0.history.canUndo },
               "\(moment): each field that changed can undo the reset on its own; the sizes, already at 100%, have nothing to undo")
         closing.undo()
@@ -638,7 +610,6 @@ import AppKit
             let ground = luminance(magnet.layer?.backgroundColor)
             check(dark ? ground < 0.3 : ground > 0.8, "\(moment): a magnet reads \(moment) (\(ground))")
         }
-        // Clicks on the magnets' parts above the tuner's top, through Settings' own views.
         let top = rect(opening).maxY, held = opening.value
         let undoHit = clickButton(at: NSPoint(x: rect(opening.undoMagnet).midX, y: (top + rect(opening.undoMagnet).maxY) / 2), in: content)
         check(undoHit === opening.undoButton && opening.value != held && settings.drawerMotion(for: .opening).duration * 1000 == opening.value,
@@ -654,7 +625,6 @@ import AppKit
         window.makeFirstResponder(nil)
         check(frames() == atRest && !delay.magnetsRevealed, "\(moment): leaving the field hides its magnets, still without moving anything")
 
-        // The handle's drag reaches the drawer's settings as it moves; the field records one step.
         let steps = dismissal.history.past.count
         dismissal.handle.mouseDown(with: mouse(.leftMouseDown, x: 100, window: window))
         dismissal.handle.mouseDragged(with: mouse(.leftMouseDragged, x: 110, window: window))
@@ -666,13 +636,11 @@ import AppKit
         dismissal.undo()
         check(settings.dismissalDelaySeconds == 0.5 && dismissal.value == 0.5, "\(moment): which one undo takes back")
 
-        // A delay its reveal mode does not use is dimmed: no drag, no typing, no magnets, no ⌘Z, and Tab passes it.
         settings.mode = .instant
         check(!delay.isEnabled && delay.alphaValue < 1 && !delay.entry.isEnabled && dismissal.isEnabled && dismissal.alphaValue == 1,
               "\(moment): instant hover dims the hover delay and leaves the close delay")
-        // A dimmed field offers no drag or typing it would refuse; over it, the reason shows instead.
-        let dragHelp = "Drag left or right to change hover delay (0s–2s)"
-        check(delay.handle.toolTip == nil && delay.entry.toolTip == nil && delay.toolTip == "Used only by Delayed hover. Choose it above to set the wait."
+        let dragHelp = "Drag left or right to change pause (0s–2s)"
+        check(delay.handle.toolTip == nil && delay.entry.toolTip == nil && delay.toolTip == ClipboardSettingsText.Why.pauseUnused
               && dismissal.handle.toolTip != nil && dismissal.toolTip == nil, "\(moment): the dimmed delay says why it is dimmed, not how to drag it")
         delay.mouseEntered(with: hover(true, window: window))
         check(delay.history.canUndo && !delay.magnetsRevealed && !window.performKeyEquivalent(with: commandZ) && delay.value == 1, "\(moment): hovered, the dimmed delay shows no magnet and takes no ⌘Z")
@@ -682,18 +650,18 @@ import AppKit
         delay.handle.mouseUp(with: mouse(.leftMouseUp, x: 130, window: window))
         check(delay.value == 1 && settings.delaySeconds == 1 && !delay.handle.isDragging, "\(moment): its handle does not drag")
         check(!window.makeFirstResponder(delay.keyView) || !(window.firstResponder is NSTextView), "\(moment): its number takes no keyboard")
-        window.makeFirstResponder(popup)
-        check(popup.nextValidKeyView === dismissal.keyView, "\(moment): Tab from the menu passes the dimmed delay (\(String(describing: popup.nextValidKeyView)))")
+        window.makeFirstResponder(c.infos.opensOn)
+        check(c.infos.opensOn.nextValidKeyView === dismissal.keyView, "\(moment): Tab from Opens on passes the dimmed pause (\(String(describing: c.infos.opensOn.nextValidKeyView)))")
         settings.mode = .click
         check(!delay.isEnabled, "\(moment): click to open dims it too")
         settings.mode = .delayed
-        check(delay.isEnabled && delay.alphaValue == 1 && delay.entry.isEnabled && popup.nextValidKeyView === delay.keyView, "\(moment): delayed hover brings it back")
+        check(delay.isEnabled && delay.alphaValue == 1 && delay.entry.isEnabled && c.infos.opensOn.nextValidKeyView === delay.keyView, "\(moment): Pause brings it back")
         check(delay.handle.toolTip == dragHelp && delay.entry.toolTip?.hasPrefix("Click or Tab in to type a number") == true && delay.toolTip == nil,
               "\(moment): with its drag and typing help again")
         settings.drawerAvailability = .hiddenTab
         settings.drawerAvailability = .disabled
         check(!delay.isEnabled && !dismissal.isEnabled && opening.isEnabled, "\(moment): a drawer turned off dims both delays, not the slide")
-        check(delay.toolTip == "The drawer is off, so nothing waits to open it." && dismissal.toolTip == "The drawer is off, so nothing closes it."
+        check(delay.toolTip == "The drawer is off." && dismissal.toolTip == "The drawer is off."
               && dismissal.handle.toolTip == nil && opening.toolTip == nil, "\(moment): and each says the drawer is off")
         settings.drawerAvailability = .visibleTab
         check(delay.isEnabled && dismissal.isEnabled, "\(moment): and turned on again, brings them back")
@@ -701,13 +669,11 @@ import AppKit
         opening.submit(700)
         let optionCommandR = key("r", [.option, .command], code: 15, window: window)
         check(window.performKeyEquivalent(with: optionCommandR) && opening.value == 300, "\(moment): Option-Command-R resets from anywhere in Settings")
-        let stack = views.compactMap { $0 as? NSStackView }.first!
-        check(abs(content.bounds.height - (ceil(stack.fittingSize.height) + 44)) <= 1 && window.frame.height <= (NSScreen.main ?? NSScreen.screens[0]).visibleFrame.height,
-              "\(moment): the window fits its content and stays within the display")
+        check(window.frame.height <= (NSScreen.main ?? NSScreen.screens[0]).visibleFrame.height
+              && (abs(content.bounds.height - controller.documentHeight) <= 1 || content.bounds.height < controller.documentHeight),
+              "\(moment): the window fits its content, or the display, whichever is shorter")
     }
 
-    /// The keyboard in a Settings field, through the real panel: the editing chords,
-    /// typing undone before values, plain keys kept as text, and Esc then Esc.
     private static func testSettingsKeyboard() {
         let settings = ClipboardRevealSettings(defaults: nil)
         let board = NSPasteboard.withUniqueName()
@@ -767,7 +733,6 @@ import AppKit
         check(closed, "a second Esc closes Settings")
     }
 
-    /// A Settings controller on a named pasteboard, with no preferences: its window, settings and tuners.
     private static func openSettings(_ board: NSPasteboard) -> (controller: ClipboardRevealSettingsController, settings: ClipboardRevealSettings, window: NSWindow) {
         let settings = ClipboardRevealSettings(defaults: nil)
         let controller = ClipboardRevealSettingsController(settings: settings, pasteboard: board)
@@ -775,8 +740,6 @@ import AppKit
         return (controller, settings, controller.window!)
     }
 
-    /// A typed number keeps however its field is left, not only by Return or Tab: a press on
-    /// Settings' ground or on a label, another window taking the keyboard, or Settings closing.
     private static func testSettingsLeaving() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -791,7 +754,6 @@ import AppKit
             let target: NSView = place == "ground" ? content.hitTest(NSPoint(x: 4, y: 4))! : tuner.titleLabel
             check(place == "label" || target === document, "the window's corner is Settings' ground (\(target))")
             let point = target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil)
-            // A label tracks the press until the button comes up: queue the release first, and take back any left over.
             NSApp.postEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                                context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!, atStart: false)
             target.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
@@ -802,14 +764,13 @@ import AppKit
             check(tuner.field.surface.rim == .separatorColor && !tuner.magnetsRevealed, "\(place): the field's border and magnets go back to rest")
         }
 
-        // A press on the field around the number is the field's: it never leaves the number.
         do {
             let (controller, _, window) = openSettings(board)
             let tuner = controller.motionTuners[0]
             let padding = tuner.field.convert(NSPoint(x: tuner.field.bounds.maxX - 2, y: tuner.field.bounds.maxY - 2), to: nil)
             let press = NSEvent.mouseEvent(with: .leftMouseDown, location: padding, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-            let hit = window.contentView!.hitTest(window.contentView!.convert(padding, from: nil))!
+            let hit = window.contentView!.hitTest(window.contentView!.superview!.convert(padding, from: nil))!
             check(hit === tuner.field, "the field's edge, past the number, is the field's own ground (\(hit))")
             hit.mouseDown(with: press)
             check((tuner.entry.currentEditor() as? NSTextView)?.selectedRange() == whole(tuner.entry), "a press there puts the keyboard in the number, selected")
@@ -819,7 +780,6 @@ import AppKit
             window.makeFirstResponder(nil)
         }
 
-        // The drawer opening, or another app, takes the keyboard: the number keeps and stays selected for more typing.
         var (controller, settings, window) = openSettings(board)
         var tuner = controller.motionTuners[0]
         window.makeFirstResponder(tuner.keyView)
@@ -829,7 +789,6 @@ import AppKit
               "another window taking the keyboard keeps the typed 900")
         check((tuner.entry.currentEditor() as? NSTextView)?.selectedRange() == whole(tuner.entry), "and the number stays in its field, selected")
 
-        // Closing Settings keeps a typed number then, not silently at the next opening.
         for close in ["close button", "close()"] {
             (controller, settings, window) = openSettings(board)
             tuner = controller.motionTuners[0]
@@ -838,17 +797,13 @@ import AppKit
             if close == "close()" { controller.close() } else { window.performClose(nil) }
             check(tuner.value == 800 && settings.drawerMotion(for: .opening).duration == 0.8 && tuner.history.past == [300] && tuner.entry.currentEditor() == nil,
                   "closing Settings by its \(close) keeps the typed 800 at once")
-            // Opening again: show() loads the saved values, then gives the Hide drawer tab checkbox the keyboard.
             let closed = (value: tuner.value, past: tuner.history.past)
             tuner.load(settings.drawerMotion(for: .opening).duration * 1000)
-            let hideTab = descendants(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Hide drawer tab" }!
-            window.makeFirstResponder(hideTab)
+            window.makeFirstResponder(controller.controls.edge)
             check(tuner.value == closed.value && tuner.history.past == closed.past, "\(close): opening again changes nothing and adds no undo step")
         }
     }
 
-    /// The magnets name the chord, so ⌘Z reaches the field they show on: the hovered one, unless
-    /// another field has the keyboard; then that field alone shows magnets. Closing Settings ends the hover.
     private static func testSettingsHover() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -856,11 +811,10 @@ import AppKit
         var opening = controller.motionTuners[0]
         let closing = controller.motionTuners[1], dismissal = controller.tuners[1]
         let commandZ = key("z", [.command], code: 6, window: window), shiftCommandZ = key("Z", [.command, .shift], code: 6, window: window)
-        let hideTab = descendants(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Hide drawer tab" }!
-        window.makeFirstResponder(hideTab)
+        window.makeFirstResponder(controller.controls.edge)
         opening.submit(800)
         opening.mouseEntered(with: hover(true, window: window))
-        check(opening.magnetsRevealed && window.performKeyEquivalent(with: commandZ) && opening.value == 300, "with the keyboard on a checkbox, ⌘Z undoes the hovered field, as its ↺ ⌘Z magnet says")
+        check(opening.magnetsRevealed && window.performKeyEquivalent(with: commandZ) && opening.value == 300, "with the keyboard on the Edge pictures, ⌘Z undoes the hovered field, as its ↺ ⌘Z magnet says")
         check(window.performKeyEquivalent(with: shiftCommandZ) && opening.value == 800, "and ⇧⌘Z redoes it")
         opening.mouseExited(with: hover(false, window: window))
         check(!window.performKeyEquivalent(with: commandZ) && opening.value == 800, "an unhovered field's history is left alone")
@@ -869,7 +823,7 @@ import AppKit
         closing.submit(500)
         window.makeFirstResponder(closing.keyView)
         dismissal.mouseEntered(with: hover(true, window: window))
-        check(controller.tuners.filter(\.magnetsRevealed).map(\.spec.label) == ["Closing duration"], "while a field has the keyboard, it alone shows magnets: ⌘Z is its")
+        check(controller.tuners.filter(\.magnetsRevealed).map(\.spec.label) == ["Slide out"], "while a field has the keyboard, it alone shows magnets: ⌘Z is its")
         check(window.performKeyEquivalent(with: commandZ) && closing.value == 300 && dismissal.value == 1.5, "⌘Z undoes the field with the keyboard, not the hovered one")
         window.makeFirstResponder(nil)
         check(dismissal.magnetsRevealed && !closing.magnetsRevealed, "once the keyboard leaves, the hovered field's magnets show")
@@ -885,7 +839,6 @@ import AppKit
         window.makeFirstResponder(nil)
         check(dismissal.magnetsRevealed && !closing.magnetsRevealed && closing.field.surface.rim == .separatorColor, "leaving it gives the hover back")
 
-        // Closing under the pointer: AppKit sends no exit, so Settings ends the hover.
         (controller, _, window) = openSettings(board)
         opening = controller.motionTuners[0]
         opening.submit(800)

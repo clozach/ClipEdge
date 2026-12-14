@@ -1,9 +1,6 @@
 import Foundation
 import Security
 
-/// Asks macOS whether a downloaded copy is the same app, from the same signer, as the one running.
-/// This is the test macOS itself applies before honouring Accessibility and Input Monitoring,
-/// so a copy that passes keeps those approvals.
 enum UpdateVerifier {
     static func requirementOfRunningApp() throws -> SecRequirement {
         var running: SecCode?
@@ -17,8 +14,6 @@ enum UpdateVerifier {
         try requirement(of: staticCode(url))
     }
 
-    /// True for a copy signed without a certificate: macOS knows it only by its exact bytes,
-    /// so no other build can ever match it.
     static func isAdHoc(appAt url: URL) -> Bool {
         guard let code = try? staticCode(url) else { return true }
         var information: CFDictionary?
@@ -38,6 +33,23 @@ enum UpdateVerifier {
         let detail = errors?.takeRetainedValue()
         guard status == errSecSuccess else {
             throw UpdateFailure.signatureMismatch(reason(status, detail))
+        }
+    }
+
+    static func requireSupportedMac(_ url: URL, on system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) throws {
+        let plist = url.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plist),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let declared = info["LSMinimumSystemVersion"] as? String else {
+            throw UpdateFailure.installFailed("The downloaded app has no declared macOS minimum.")
+        }
+        let arch = (info["LSMinimumSystemVersionByArchitecture"] as? [String: String])?["arm64"]
+        let running = AppVersion("\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)")!
+        for value in [declared, arch].compactMap({ $0 }) {
+            guard value.range(of: #"^[0-9]+(\.[0-9]+){0,2}$"#, options: .regularExpression) != nil,
+                  let required = AppVersion(value), running >= required else {
+                throw UpdateFailure.installFailed("This download requires macOS \(value). Your running copy is still installed.")
+            }
         }
     }
 

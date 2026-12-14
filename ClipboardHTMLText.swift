@@ -1,19 +1,11 @@
 import Foundation
 
-/// The words a person would read in a copy that carries only HTML, found by
-/// one pass over the bytes: no regular expressions, no WebKit, nothing loaded.
-/// Scripts, styles and comments are dropped, block tags become line breaks and
-/// common entities are decoded.
 struct ClipboardHTMLText: Equatable {
-    /// Summaries run on the main thread for every saved item at launch, so they
-    /// read at most this much HTML. Anything longer is read in full on demand.
     static let summaryLimit = 2 << 20
 
     let text: String
-    /// False when the HTML ran past the limit: `text` is then its beginning only.
     let isComplete: Bool
 
-    /// Nil when nothing readable remains, so an HTML item never holds empty text.
     init?(html: Data, limit: Int = ClipboardHTMLText.summaryLimit) {
         let text = Self.readable(html, limit: limit)
         guard !text.isEmpty else { return nil }
@@ -21,7 +13,6 @@ struct ClipboardHTMLText: Equatable {
         isComplete = html.count <= limit
     }
 
-    /// The text of `html`, from at most `limit` bytes.
     static func readable(_ html: Data, limit: Int) -> String {
         let bytes = utf8Bytes(html, limit: limit)
         var scanner = Scanner(bytes: bytes)
@@ -29,7 +20,6 @@ struct ClipboardHTMLText: Equatable {
         return String(decoding: scanner.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// UTF-8 HTML, or UTF-16 with a byte-order mark, cut at a whole character.
     private static func utf8Bytes(_ html: Data, limit: Int) -> [UInt8] {
         let head = html.prefix(2)
         if head.elementsEqual([0xFF, 0xFE]) || head.elementsEqual([0xFE, 0xFF]) {
@@ -44,17 +34,14 @@ struct ClipboardHTMLText: Equatable {
         return bytes
     }
 
-    /// Tags that end a line of text.
     private static let blocks: Set<String> = [
         "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt", "figcaption", "figure", "footer",
         "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section",
         "table", "tbody", "td", "th", "thead", "tr", "ul"
     ]
-    /// Tags whose contents are never read: code, styling, the window title.
     private static let hidden: Set<String> = ["script", "style", "title", "template", "noscript"]
     private static let named: [String: String] = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
 
-    /// Every byte is visited a bounded number of times; nothing backtracks.
     private struct Scanner {
         let bytes: [UInt8]
         var output: [UInt8] = []
@@ -83,7 +70,6 @@ struct ClipboardHTMLText: Equatable {
             output.append(byte)
         }
         private mutating func emit(_ text: String) { text.utf8.forEach { emit($0) } }
-        /// A block boundary starts a new line once; <br> always does.
         private mutating func lineBreak(always: Bool) {
             pendingSpace = false
             while output.last == 0x20 { output.removeLast() }
@@ -100,7 +86,6 @@ struct ClipboardHTMLText: Equatable {
             return true
         }
         private func lowercased(_ byte: UInt8) -> UInt8 { byte >= 65 && byte <= 90 ? byte + 32 : byte }
-        /// The position just past the first `text` at or after `position`, else the end.
         private func after(_ text: String, from position: Int, ignoringCase: Bool = false) -> Int {
             var cursor = position
             while cursor < bytes.count {
@@ -110,7 +95,6 @@ struct ClipboardHTMLText: Equatable {
             return bytes.count
         }
 
-        /// Past a comment's end: '-->', or '--!>' as a browser also reads it.
         private func afterComment(from position: Int) -> Int {
             var cursor = position
             while cursor < bytes.count {
@@ -123,7 +107,6 @@ struct ClipboardHTMLText: Equatable {
 
         private mutating func tag() {
             if startsWith("<!--", at: index) {
-                // '<!-->' and '<!--->' are empty comments, as a browser reads them.
                 index = startsWith(">", at: index + 4) ? index + 5 : startsWith("->", at: index + 4) ? index + 6 : afterComment(from: index + 4)
                 return
             }
@@ -141,8 +124,6 @@ struct ClipboardHTMLText: Equatable {
                 guard (97...122).contains(byte) || (48...57).contains(byte) else { break }
                 name.append(byte); cursor += 1
             }
-            // Skip to the tag's end; a quoted attribute may itself contain '>'.
-            // As in a browser, a quote opens a value only as the first byte after '=' and spaces.
             var quote: UInt8?
             var valueNext = false
             while cursor < bytes.count {

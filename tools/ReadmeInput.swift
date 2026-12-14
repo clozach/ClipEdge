@@ -1,7 +1,5 @@
 import AppKit
 
-/// A single input clock drives the visible cursor, press/key cue, scoped event and receipt.
-/// The cursor image is macOS's own arrow; no systemwide keyboard listener or event posting.
 final class ReadmeInput {
     let panel: NSPanel
     let overlay: ReadmeInputOverlay
@@ -46,8 +44,6 @@ final class ReadmeInput {
         let inWindow = view.convert(point, to: nil)
         let global = window.convertPoint(toScreen: inWindow)
         content.layoutSubtreeIfNeeded()
-        // NSView.hitTest takes its superview's coordinates, which differs from
-        // content coordinates when the history view has a native text zoom.
         let hitPoint = content.superview?.convert(inWindow, from: nil) ?? inWindow
         guard let hit = content.hitTest(hitPoint), hit === view || hit.isDescendant(of: view) else {
             events.append(["kind": "geometryFailure", "cue": label, "target": NSStringFromPoint(global),
@@ -66,9 +62,6 @@ final class ReadmeInput {
         let route: String
         let delivered: Bool
         if let tabs = hit as? NSSegmentedControl {
-            // Native cells consult physical pressed-button state while tracking. A
-            // scripted fixture resolves the hit-tested segment and dispatches its
-            // real target/action in this same press operation instead.
             let location = tabs.convert(inWindow, from: nil)
             var edge: CGFloat = 0
             var index: Int?
@@ -82,7 +75,6 @@ final class ReadmeInput {
             delivered = tabs.sendAction(action, to: tabs.target)
             route = "hit-tested native segment → production target/action"
         } else {
-            // The edge tab's native handler accepts these scoped mouse phases.
             hit.mouseDown(with: down)
             ReadmeCapture.settle(0.12)
             hit.mouseUp(with: up)
@@ -131,7 +123,6 @@ final class ReadmeInput {
     }
 }
 
-/// Capture-only annotation. It never handles input or changes the app's layout.
 final class ReadmeInputOverlay: NSView {
     var cursor = NSPoint.zero
     var cue = ""

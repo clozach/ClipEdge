@@ -1,6 +1,4 @@
 #!/bin/bash
-# Builds the release that installed copies update to: universal, signed with the release
-# certificate, and carrying the update feed. Free and local; NOT Developer ID notarization.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(tr -d '[:space:]' < VERSION)
@@ -19,7 +17,6 @@ MESSAGE
     exit 1
 fi
 feed=${CLIPEDGE_UPDATE_FEED:-https://api.github.com/repos/clozach/ClipEdge/releases/latest}
-# --timestamp asks Apple's server for the signing time, so the signature outlives the certificate.
 CLIPEDGE_ARCHS='arm64 x86_64' CLIPEDGE_SIGN_IDENTITY="$identity" CLIPEDGE_SIGN_FLAGS='--timestamp' \
     CLIPEDGE_UPDATE_FEED="$feed" bash tools/build.sh
 mkdir -p .build/releases
@@ -28,14 +25,11 @@ archive="$PWD/.build/releases/$name"
 rm -f "$archive"
 ditto -c -k --sequesterRsrc --keepParent .build/ClipEdge.app "$archive"
 (cd .build/releases && shasum -a 256 "$name" > SHA256SUMS)
-# Check the archive itself, as an installed copy will: unpack, verify, read the signer.
 check=$(mktemp -d .build/release-check.XXXXXX)
 trap 'rm -rf "$check"' EXIT
 ditto -x -k "$archive" "$check"
 codesign --verify --strict "$check/ClipEdge.app"
 signer=$(codesign -d -r- "$check/ClipEdge.app" 2>&1 | sed -n 's/^designated => //p')
-# Keep the release build out of the development slot, so a later install.sh cannot install a
-# self-updating copy by accident.
 rm -rf ".build/releases/ClipEdge-$version.app"
 mv .build/ClipEdge.app ".build/releases/ClipEdge-$version.app"
 if [[ -e .build/ClipEdge.previous.app ]]; then mv .build/ClipEdge.previous.app .build/ClipEdge.app; fi

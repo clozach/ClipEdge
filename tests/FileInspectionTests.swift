@@ -1,7 +1,5 @@
 import AppKit
 
-/// Isolated referenced-file fixtures. No general clipboard, user archive,
-/// preferences, preview windows, or application lifecycle are involved.
 @main enum FileInspectionTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -35,7 +33,6 @@ import AppKit
                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                       isPlanar: false, colorSpaceName: .deviceRGB,
                                       bytesPerRow: 0, bitsPerPixel: 0)!
-        // Fill every byte so the test fixture does not contain uninitialized memory.
         bitmap.bitmapData!.initialize(repeating: 255, count: bitmap.bytesPerRow * height)
         let pixels = bitmap.cgImage!
         return (NSImage(cgImage: pixels, size: NSSize(width: width, height: height)), pixels,
@@ -253,8 +250,6 @@ import AppKit
               "multiple files request one icon without image decoding or Quick Look")
     }
 
-    /// Files, then pictures, then Figma layers, then text: and none of it reads a
-    /// Figma buffer, so a history of Figma copies still opens at once.
     private static func verifyWebCopyOrder(_ root: URL, png: Data) {
         func kind(_ values: ClipboardWebCopies.Values) -> ClipboardKind { ClipboardSummary.make(from: [ClipboardPayload(values: values)]).kind }
         func isFigma(_ kind: ClipboardKind) -> Bool { if case .figma = kind { return true }; return false }
@@ -264,7 +259,6 @@ import AppKit
         check(kind(ClipboardWebCopies.figma() + [(.fileURL, Data(file.absoluteString.utf8))]) == .file, "a Finder item beside Figma's HTML stays a Finder item")
         check(kind(ClipboardWebCopies.html("<p>words</p>") + [(.string, Data("words".utf8))]) == .text, "HTML with plain text is text")
 
-        // Fifty saved Figma copies with full-size buffers open without decoding one.
         let history = root.appendingPathComponent("FigmaHistory.plist")
         let board = NSPasteboard.withUniqueName()
         let writer = ClipboardStore(pasteboard: board, persistenceURL: history, fileInspector: inertInspector(NSImage()), searchIndexer: inertIndexer())
@@ -476,7 +470,6 @@ private final class InspectionBox<Value> {
     }
 }
 
-/// A bounded slow dependency: accidental main-thread use fails instead of hanging.
 private final class InspectionGate {
     private let semaphore = DispatchSemaphore(value: 0)
     private let state = InspectionBox((started: false, returned: false, timedOut: false))

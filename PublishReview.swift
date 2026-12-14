@@ -4,7 +4,6 @@ import AppKit
 enum PublishReview {
     static func confirm(_ candidate: PublishCandidate, _ parent: NSWindow?) async -> Bool {
         let alert = alert(candidate: candidate)
-        // A standalone modal survives the drawer/window closing when ClipEdge activates.
         NSApp.activate(ignoringOtherApps: true)
         let monitor = suppressSpace(in: alert.window)
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }
@@ -13,8 +12,8 @@ enum PublishReview {
 
     static func alert(candidate: PublishCandidate) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Publish ClipEdge \(candidate.version) to everyone?"
-        alert.informativeText = "This tested, frozen build replaces release \(candidate.previousVersion). Everyone with automatic updates on can receive it after their next check and idle time. This cannot confirm Mom's installed version.\n\nNo source changes made after preparation are included.\n\nChanges are shown below."
+        alert.messageText = "Publish \(candidate.productName) \(candidate.version) to everyone?"
+        alert.informativeText = "This tested, frozen build replaces release \(candidate.previousVersion). Everyone with automatic updates on can receive it after their next check and idle time.\n\nNo source changes made after preparation are included.\n\nChanges are shown below."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Publish \(candidate.version) ⌘Return")

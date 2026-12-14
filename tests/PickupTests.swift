@@ -127,7 +127,6 @@ import AppKit
         }
         let entries = [entry("A"), entry("B"), entry("C")]
         let browser = ClipboardBrowserView(frame: NSRect(x: 0, y: 0, width: 390, height: 700))
-        // The pointer moves onto every card it hovers.
         var moved = 0.0
         browser.canvas.pointer = { moved += 1; return NSPoint(x: moved, y: 0) }
         browser.update(entries: entries, attachedID: nil)

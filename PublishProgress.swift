@@ -2,9 +2,6 @@ import Foundation
 
 typealias PublishProgressSink = @MainActor (PublishProgressEvent) -> Void
 
-/// One line of the release helper's progress telemetry. The helper is a local
-/// script, but its output is still decoded strictly: telemetry can only move
-/// the Publish lozenge's fill, never state or command arguments.
 struct PublishProgressEvent: Equatable {
     var command: String
     var step: String
@@ -21,7 +18,6 @@ struct PublishProgressEvent: Equatable {
     static let commands: Set<String> = ["prepare", "publish"]
     private static let fields: Set<String> = ["schema", "command", "step", "label", "index", "count", "start", "end", "expectedSeconds"]
 
-    /// `line` excludes its newline. Anything off the contract decodes to nil.
     static func decode(_ line: Data, command expected: String) -> PublishProgressEvent? {
         guard !line.isEmpty, line.count <= maximumLineBytes, String(data: line, encoding: .utf8) != nil,
               let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
@@ -55,8 +51,6 @@ struct PublishProgressEvent: Equatable {
             || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || $0 == UInt8(ascii: "-") }
     }
 
-    /// Labels reach the tooltip and VoiceOver, so control, format and line
-    /// separator characters are refused rather than rendered.
     static func isLabel(_ text: String) -> Bool {
         guard (1...80).contains(text.count), !text.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
         return !text.unicodeScalars.contains {
@@ -66,8 +60,6 @@ struct PublishProgressEvent: Equatable {
     }
 }
 
-/// The fill shown for one prepare or publish command. Between helper events it
-/// eases toward the current step's end, never reaching it, and never moves back.
 struct PublishProgressTrack: Equatable {
     let command: String
     let generation: Int
@@ -82,7 +74,6 @@ struct PublishProgressTrack: Equatable {
 
     var label: String? { event?.label }
 
-    /// Events must belong to this command's plan and arrive in step order.
     @discardableResult mutating func accept(_ next: PublishProgressEvent, at now: Date) -> Bool {
         guard next.command == command else { return false }
         if let event, next.count != event.count || next.index <= event.index { return false }
@@ -105,8 +96,6 @@ struct PublishProgressTrack: Equatable {
     }
 }
 
-/// Tails the helper's progress file: only appended bytes, at most 256 KiB in
-/// all, and an unterminated last line waits for its newline. It never throws.
 final class PublishProgressReader {
     static let byteLimit = 262_144
     private let handle: FileHandle?
@@ -115,7 +104,6 @@ final class PublishProgressReader {
     private var pending = Data()
     private var skippingLongLine = false
 
-    /// A nil or unreadable file yields no events; `consume` still works for tests.
     init(url: URL?, command: String) {
         handle = url.flatMap { try? FileHandle(forReadingFrom: $0) }
         self.command = command
@@ -129,8 +117,6 @@ final class PublishProgressReader {
         return consume(chunk)
     }
 
-    /// Splits appended bytes into lines. A line longer than the contract allows
-    /// is dropped whole, including the part that arrives after its first chunk.
     func consume(_ chunk: Data) -> [PublishProgressEvent] {
         let chunk = Data(chunk.prefix(max(0, Self.byteLimit - consumed)))
         consumed += chunk.count

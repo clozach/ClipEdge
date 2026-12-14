@@ -1,7 +1,5 @@
 import AppKit
 
-/// The deterministic screenplay. Every consequential change follows a measured click
-/// or a key event received by the same native handler the application uses.
 struct ReadmeStory {
     let drawer: ClipboardDrawerController
     let history: ClipboardHistoryController
@@ -12,7 +10,7 @@ struct ReadmeStory {
     let board: NSPasteboard
     let image: ClipboardEntry
     let note: ClipboardEntry
-    let file: ClipboardEntry
+    let color: ClipboardEntry
     let photo: Data
     let input: ReadmeInput
 
@@ -30,8 +28,8 @@ struct ReadmeStory {
         try clickTab(.text, in: drawer.browser.tabs, label: "Click Text", hold: 1.8) {
             drawer.browser.currentTab == .text && drawer.browser.visibleEntries.count == 4 && store.stagedEntryID == note.id
         }
-        try clickTab(.other, in: drawer.browser.tabs, label: "Click Other", hold: 2.0) {
-            drawer.browser.currentTab == .other && drawer.browser.visibleEntries.map(\.id) == [file.id] && store.stagedEntryID == file.id
+        try clickTab(.colors, in: drawer.browser.tabs, label: "Click Colors", hold: 2.0) {
+            drawer.browser.currentTab == .colors && drawer.browser.visibleEntries.map(\.id) == [color.id] && store.stagedEntryID == color.id
         }
         let drawerKey = ClipboardShortcut.defaultDrawer
         try input.key("\(drawerKey.displayString)\nClose the drawer", code: UInt16(drawerKey.keyCode), modifiers: drawerKey.modifiers,

@@ -1,6 +1,5 @@
 import AppKit
 
-/// Native event dispatch to the two real search panels. Named history; no global key injection.
 @main enum SearchEditingCapture {
     static func main() throws {
         let previews = ClipboardMaterializer.usePrivateRoot()
@@ -39,8 +38,6 @@ import AppKit
             task.arguments = ["-x", "-o", "-l\(panel.windowNumber)", root.appendingPathComponent(name + ".png").path]
             try task.run(); task.waitUntilExit()
             guard task.terminationStatus == 0 else { fatalError("window capture failed") }
-            // The search lives in the drawer's header; exclude its unrelated
-            // animated edge tab far below from this editing comparison.
             if name == "drawer" {
                 let url = root.appendingPathComponent(name + ".png")
                 let image = NSBitmapImageRep(data: try Data(contentsOf: url))!.cgImage!

@@ -1,12 +1,11 @@
 import Foundation
 
-/// Decode the helper's untrusted output before it can influence state or command arguments.
 enum PublishReply: Equatable {
     case status(PublishState)
     case ready(PublishCandidate)
     case published(fingerprint: String)
+    case reinstalling(fingerprint: String)
 
-    /// How a message names each field, in words rather than its JSON key.
     private static let fieldNames = [
         "kind": "response type", "latestFingerprint": "latest release's fingerprint", "latestVersion": "latest version number",
         "candidate": "candidate name", "fingerprint": "fingerprint", "archiveSHA256": "archive checksum",
@@ -14,7 +13,7 @@ enum PublishReply: Equatable {
         "previousVersion": "previous version number"
     ]
 
-    static func decode(_ data: Data, runningFingerprint: String) throws -> PublishReply {
+    static func decode(_ data: Data, runningFingerprint: String, productName: String = "ClipEdge") throws -> PublishReply {
         let object: [String: Any]
         guard data.count <= PublishLimits.reply,
               let decoded = try? JSONSerialization.jsonObject(with: data),
@@ -29,7 +28,7 @@ enum PublishReply: Equatable {
                 throw PublishFailure.message("The release helper's response has no \(name).")
             }
             guard value.count <= limit else {
-                throw PublishFailure.message("The release helper sent \(name) longer than ClipEdge accepts (\(PublishLimits.counted(value.count)) characters; at most \(PublishLimits.counted(limit))).")
+                throw PublishFailure.message("The release helper sent \(name) longer than \(productName) accepts (\(PublishLimits.counted(value.count)) characters; at most \(PublishLimits.counted(limit))).")
             }
             return value
         }
@@ -45,11 +44,17 @@ enum PublishReply: Equatable {
             return .status(.current(version: try string("latestVersion", limit: 60)))
         case "different":
             return .status(.different(PublishDifference(latestVersion: try string("latestVersion", limit: 60),
-                detail: message("This copy differs from the latest published release."))))
+                detail: message("This copy differs from the latest published release."),
+                nextVersion: PublishDifference.shownVersion(object["nextVersion"]))))
         case "unknown":
             return .status(.unknown(message("The latest release could not be checked. Try again when you are online.")))
         case "rebuildRequired":
-            return .status(.rebuildRequired(message("The source has changed since this copy was built. Rebuild and reopen ClipEdge before preparing a release.")))
+            let detail = message("The source has changed since this copy was built. Rebuild and reopen \(productName) before preparing a release.")
+            return .status(object["canRebuild"] as? Bool == true ? .rebuildable(detail) : .rebuildRequired(detail))
+        case "reinstalling":
+            let fingerprint = try string("fingerprint", limit: 64)
+            guard isFingerprint(fingerprint) else { throw PublishFailure.message("The rebuilt copy has no valid identity.") }
+            return .reinstalling(fingerprint: fingerprint)
         case "ready":
             let id = try string("candidate", limit: 160)
             let fingerprint = try string("fingerprint", limit: 64)
@@ -71,7 +76,7 @@ enum PublishReply: Equatable {
             let detail = message("The release operation did not finish. Try again.")
             var log: URL?
             if let path = object["logPath"] as? String, path.hasPrefix("/"), path.hasSuffix(".log"),
-               path.contains("/.build/publish-candidates/"), !path.contains("/../") {
+               path.contains("/.build/publish-candidates/") || path.hasSuffix("/.build/publisher/rebuild.log"), !path.contains("/../") {
                 log = URL(fileURLWithPath: path)
             }
             if object["recovery"] as? String == "prepare" { throw PublishFailure.prepareAgain(detail, log) }
@@ -82,6 +87,6 @@ enum PublishReply: Equatable {
     }
 
     static func isFingerprint(_ text: String) -> Bool {
-        text.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
+        PublishCapability.isFingerprint(text)
     }
 }

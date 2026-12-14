@@ -1,7 +1,5 @@
 import AppKit
 
-/// Short-lived, in-memory undo for pickup. Never indexed, persisted or logged.
-/// Empty and untracked clipboards are real restore points, not missing IDs.
 struct ClipboardRestorePoint {
     let payloads: [ClipboardPayload]
     let historyID: UUID?

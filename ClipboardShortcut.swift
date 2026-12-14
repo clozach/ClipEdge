@@ -1,17 +1,13 @@
 import AppKit
 import Carbon
 
-/// A global shortcut always has a supported key and a non-Shift modifier.
-/// Invalid persisted values cannot bypass the same rules as the recorder.
 struct ClipboardShortcut: Equatable, Codable {
     let keyCode: UInt32
     private let modifierBits: UInt
     var modifiers: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifierBits) }
     static let defaultQuickLook = ClipboardShortcut(keyCode: UInt32(kVK_Space), modifiers: [.control, .option])!
     static let defaultDrawer = ClipboardShortcut(keyCode: UInt32(kVK_Space), modifiers: [.control, .option, .command])!
-    /// Used only to repair corrupt persisted collisions without taking Quick Look's chord.
     static let alternateDrawer = ClipboardShortcut(keyCode: UInt32(kVK_Space), modifiers: [.control, .option, .shift, .command])!
-    /// Fixed chords: the history window, and "paste the top item as plain text".
     static let history = ClipboardShortcut(keyCode: UInt32(kVK_ANSI_Backslash), modifiers: [.option, .command])!
     static let plainPaste = ClipboardShortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: [.control, .command])!
 
@@ -46,8 +42,6 @@ struct ClipboardShortcut: Equatable, Codable {
 
     private var keyName: String {
         if let name = Self.namedKeys[keyCode] { return name }
-        // Resolve printable keys through the current keyboard layout, not US-only
-        // labels saved on the day the shortcut was recorded.
         let source = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
         if let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) {
             let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()

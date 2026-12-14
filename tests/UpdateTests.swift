@@ -1,6 +1,5 @@
-import Foundation
+import AppKit
 
-/// Stand-ins for the network, the disk and the running app, with counters the checks read.
 @MainActor
 final class FakeUpdates {
     var now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -69,6 +68,7 @@ final class FakeUpdates {
         archiveAndSchedule()
         availability()
         wording()
+        reviewPrompt()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ClipEdge-update-tests-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var folders = 0
@@ -161,7 +161,7 @@ final class FakeUpdates {
         check(UpdateStatus.badge(source) == nil, "a source build shows no badge")
         check(UpdateStatus.rows(snapshot(.blocked(.movedByMacOS), .unasked, .resting(nil))).count == 1, "a translocated copy explains itself only")
         let fresh = snapshot(feed, .unasked, .resting(nil))
-        check(UpdateStatus.rows(fresh) == [.status("ClipEdge 2.1. Updates wait for your answer."), .separator, .automatic(isOn: false), .check(enabled: true)], "before the answer")
+        check(UpdateStatus.rows(fresh) == [.status("ClipEdge 2.1. Automatic updates are off."), .separator, .automatic(isOn: false), .check(enabled: true)], "before the answer")
         check(UpdateStatus.line(snapshot(feed, .manual, .resting(nil))) == "ClipEdge 2.1. Automatic updates are off.", "off is said plainly")
         check(UpdateStatus.rows(snapshot(feed, .automatic, .checking)).contains(.check(enabled: false)), "no second check while one runs")
         let release = UpdateRelease(version: AppVersion("2.2")!, archive: URL(string: "https://example.com/a.zip")!, archiveBytes: 1, page: nil)
@@ -184,6 +184,48 @@ final class FakeUpdates {
         let failures: [UpdateFailure] = [.offline("x"), .feedUnreadable("x"), .noArchive, .archiveTooLarge(1), .unsafeArchive("x"), .notClipEdge("x"),
                                          .signatureMismatch("x"), .versionMismatch(expected: "2.2", found: "2.0"), .historyNotSaved, .installFailed("x"), .cannotGoBack("x")]
         check(failures.allSatisfy { !UpdateStatus.message(for: $0).isEmpty && !UpdateStatus.message(for: $0).contains("Optional") }, "every failure has a sentence")
+    }
+
+    static func reviewPrompt() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let feed = UpdateAvailability.available(feed: URL(string: "https://example.com")!)
+        let page = URL(string: "https://github.com/clozach/ClipEdge/releases/tag/v2.2.0")
+        let sha = String(repeating: "a", count: 64), source = String(repeating: "b", count: 64)
+        var release = UpdateRelease(version: AppVersion("2.2")!, archive: URL(string: "https://example.com/a.zip")!, archiveBytes: 1, page: page)
+        let staged = StagedUpdate(release: release, app: URL(fileURLWithPath: "/tmp/ClipEdge.app"))
+        func rows(_ preference: UpdatePreference, _ phase: UpdatePhase) -> [UpdateMenuRow] {
+            UpdateStatus.rows(UpdateStatus.Snapshot(version: AppVersion("2.1")!, availability: feed, preference: preference, phase: phase,
+                                                    lastUpdate: nil, canGoBack: false, now: now))
+        }
+        check(Array(rows(.manual, .ready(staged)).suffix(2)) == [.install("Install ClipEdge 2.2 and Reopen"), .copyReviewPrompt],
+              "manual mode offers the review prompt right after Install once an update is ready")
+        check(!rows(.automatic, .ready(staged)).contains(.copyReviewPrompt), "automatic mode never offers the review prompt")
+        for phase in [UpdatePhase.resting(nil), .checking, .downloading(release), .resting(.current(now))] {
+            check(!rows(.manual, phase).contains(.copyReviewPrompt), "no review prompt before an update is ready: \(phase)")
+        }
+        check(!UpdateStatus.rows(UpdateStatus.Snapshot(version: AppVersion("2.1")!, availability: .blocked(.maintainerCopy), preference: .manual,
+                                                       phase: .ready(staged), lastUpdate: nil, canGoBack: false, now: now)).contains(.copyReviewPrompt),
+              "a copy that cannot update offers no review prompt")
+        let font = NSFont.menuFont(ofSize: 0)
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        check(width(UpdateStatus.reviewPromptTitle) < width("Install ClipEdge 2.2 and Reopen") && width(UpdateStatus.reviewPromptTitle) < 280,
+              "the review prompt row is narrower than the Install row above it, so the menu keeps its width")
+
+        let unsigned = UpdateStatus.reviewPrompt(productName: "ClipEdge", installed: AppVersion("2.1")!, staged: staged)
+        check(unsigned.contains("from version 2.1 to version 2.2.") && unsigned.contains("Release page: https://github.com/clozach/ClipEdge/releases/tag/v2.2.0")
+              && unsigned.contains("Changes since my version: https://github.com/clozach/ClipEdge/compare/v2.1.0...v2.2.0"),
+              "the prompt names both versions, the release page and the comparison between their tags")
+        check(unsigned.contains("Publisher's signature: not checked.") && unsigned.contains("SHA-256 of the downloaded app archive: not recorded by this copy"),
+              "an unkeyed copy says plainly that nothing was checked")
+        check(unsigned.contains("\"Install\" or \"Do not install\""), "the prompt asks for a plain install or do-not-install answer")
+        release.signed = SignedRelease(archiveBytes: 1, archiveSHA256: sha, sourceDigest: source)
+        let signed = UpdateStatus.reviewPrompt(productName: "ClipEdge", installed: AppVersion("2.1")!, staged: StagedUpdate(release: release, app: staged.app))
+        check(signed.contains("SHA-256 of the downloaded app archive: \(sha)") && signed.contains("Source digest recorded by the publisher: \(source)")
+              && signed.contains("Publisher's signature: checked and valid."), "a keyed copy names the signed archive SHA-256 and source digest")
+        let elsewhere = StagedUpdate(release: UpdateRelease(version: AppVersion("2.2")!, archive: release.archive, archiveBytes: 1, page: URL(string: "https://example.com/notes")), app: staged.app)
+        check(UpdateStatus.reviewPrompt(productName: "ClipEdge", installed: AppVersion("2.1")!, staged: elsewhere).contains("Changes since my version: not available"),
+              "no comparison link is invented for a page that is not a GitHub release")
+        check(UpdateStatus.releaseTag(AppVersion("3")!) == "v3.0.0" && UpdateStatus.releaseTag(AppVersion("2.3.4")!) == "v2.3.4", "tags have three parts")
     }
 
     static func persistence(in folder: URL) {
@@ -329,6 +371,7 @@ final class FakeUpdates {
         check(controller.goBack() == fake.goBackFailure && controller.preference == .automatic && fake.reopens == 0, "a failed way back changes nothing")
         fake.goBackFailure = nil
         check(controller.goBack() == nil && fake.goBacks == 2 && fake.reopens == 1, "Go Back restores and reopens")
+        check(fake.fetches == 0 && fake.downloads == 0, "Go Back needs no release, signature or network")
         check(controller.preference == .manual && controller.lastUpdate == nil, "going back turns automatic updates off, so the old version stays")
         check(controller.goBack() == .cannotGoBack("no earlier copy is recorded"), "nothing to go back to twice")
 

@@ -1,8 +1,5 @@
 import AppKit
 
-/// The editing chords a text field answers in a ClipEdge window: ⌘A, ⌘C, ⌘X, ⌘V,
-/// ⌘Z and ⇧⌘Z. ClipEdge's menu has no Edit menu, and while another app owns the
-/// menu bar its Edit menu cannot reach these windows, so each routes the chords here.
 enum ClipboardFieldEditing {
     enum Command: Equatable { case selectAll, copy, cut, paste, undo, redo }
 
@@ -17,9 +14,6 @@ enum ClipboardFieldEditing {
         }?.3
     }
 
-    /// Runs an editing chord in the field being edited in `window`; false for any other
-    /// key, or when no field is being edited. Copy, cut and paste use `pasteboard`, as the
-    /// field editor's own copy: and paste: do with the general one; fixtures pass a named one.
     static func perform(_ event: NSEvent, in window: NSWindow, pasteboard: NSPasteboard = .general) -> Bool {
         guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.isEditable,
               let command = command(for: event) else { return false }

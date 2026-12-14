@@ -1,8 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// Read-only destination inspection. Never reads text, selection contents, titles,
-/// document URLs or clipboard data, and never changes another app's AX settings.
 enum ClickPasteTarget {
     struct Node: Equatable {
         var role = ""
@@ -21,20 +19,12 @@ enum ClickPasteTarget {
              "AXCheckBox", "AXRadioButton", "AXSlider", "AXToolbar", "AXDockItem", "AXTabGroup",
              "AXTab", "AXLink", "AXScrollBar", "AXIncrementor", "AXSplitter"].contains(role)
         }
-        /// Command-click has its own meaning here: open a link in a new tab,
-        /// extend a list/table selection, reveal a Dock item, move a menu-bar item.
         var commandMeaningful: Bool {
             ["AXLink", "AXRow", "AXCell", "AXOutline", "AXList", "AXTable", "AXDockItem",
              "AXMenuBarItem", "AXMenuExtra"].contains(role)
         }
     }
 
-    /// Pure mouse-down policy, hit element first. Editable content wins. A
-    /// Command-meaningful or chrome role reached before it keeps Command: no
-    /// paste can happen there, so the app's own Command-click must survive.
-    /// A window keeps it outside its interior (title/tab bar, borders). A walk
-    /// cut short by the time limit keeps it too: a missed paste can be retried,
-    /// an unwanted navigation cannot. A path that simply ends pastes.
     static func keepsCommand(_ hitPath: [Node], at point: CGPoint, timedOut: Bool = false) -> Bool {
         for node in hitPath {
             if node.writable { return false }
@@ -48,13 +38,8 @@ enum ClickPasteTarget {
         return timedOut
     }
 
-    /// Both hit-path walks (mouse-down and after the click) go this deep, so
-    /// their answers about the same point agree.
     static let hitPathDepth = 12
 
-    /// No public remote NSWindow.contentLayoutRect exists. This is deliberately
-    /// an interior heuristic, not an AX editability claim: keep away from
-    /// standard title/tab bars and resize borders.
     static func windowInterior(of frame: CGRect) -> CGRect? {
         guard frame.width > 16, frame.height > 72 else { return nil }
         return CGRect(x: frame.minX + 8, y: frame.minY + 64, width: frame.width - 16, height: frame.height - 72)
@@ -77,17 +62,12 @@ enum ClickPasteTarget {
         var point = CGPoint.zero
         var pasteEnabled: Bool? = nil
         var windowInterior: CGRect? = nil
-        /// The app answered but exposes no focused element at all, as Electron
-        /// and Chromium apps do while their page tree is off (Claude, for one).
         var focusHidden = false
-        /// The clicked window is the app's focused window.
         var hitInFrontWindow = false
 
         var assessment: Assessment {
             guard trusted else { return .reject("accessibility-denied") }
             guard hitOwnedByTarget else { return .retry("hit-unavailable") }
-            // A text field inside a toolbar is valid; decorative text inside a
-            // button is not. Stop at the first field/control on the hit path.
             for node in hitPath {
                 if node.enabled == false { return .reject("disabled-hit") }
                 if node.chrome { return .reject("control-click") }
@@ -95,8 +75,6 @@ enum ClickPasteTarget {
                 if node.boundary { break }
             }
             guard let focused else {
-                // An app that hides its focus gives the same evidence as a
-                // window-only app, and gets the same conservative rule.
                 return focusHidden && hitInFrontWindow ? windowFallback : .retry("focus-unavailable")
             }
             guard focusOwnedByTarget else { return .retry("focus-unavailable") }
@@ -107,18 +85,11 @@ enum ClickPasteTarget {
             let containsPoint = focused.bounds?.contains(point) == true
             guard focusInHitPath || containsPoint else { return .retry("stale-focus") }
             if focused.writable { return .ready }
-            // Some custom editors do not implement AXValue setters. Their
-            // actual focused content plus an enabled standard Paste command is
-            // a usable signal; an app-level enabled Paste alone is not enough.
             if pasteEnabled == true, focused.textLike || (focusInHitPath && containsPoint) { return .ready }
             if pasteEnabled == false { return .reject("paste-disabled") }
             return .retry("editability-unavailable")
         }
 
-        /// Window-only AX apps (an inaccessible custom renderer such as Zed's)
-        /// and apps that hide their focus cannot prove editability. Honor the
-        /// intentional click only in a conservative interior and only when the
-        /// app advertises its ordinary Paste command as enabled.
         private var windowFallback: Assessment {
             guard windowInterior?.contains(point) == true else { return .reject("window-chrome") }
             if pasteEnabled == true { return .ready }
@@ -141,8 +112,6 @@ enum ClickPasteTarget {
         }
     }
 
-    /// The OS click is already delivered before this asynchronous inspection.
-    /// This AX IPC cannot block the event tap or ClipEdge's UI/animation thread.
     static func inspect(at point: CGPoint, pid: pid_t, completion: @escaping (Assessment) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = snapshot(at: point, pid: pid).assessment
@@ -150,11 +119,6 @@ enum ClickPasteTarget {
         }
     }
 
-    /// The one synchronous AX read, made at mouse-down inside the event tap
-    /// because the answer decides how that click is delivered. Roles,
-    /// settability and window bounds only. All requests share a budget of
-    /// about 50 ms: each is made only while budget remains, its timeout capped
-    /// to what is left (macOS may overrun a timeout by a few ms).
     static func commandClickHasNativeMeaning(at point: CGPoint, pid: pid_t) -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.05
         func timeout() -> Float? {
@@ -167,15 +131,14 @@ enum ClickPasteTarget {
         var hit: AXUIElement?
         switch AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) {
         case .success: break
-        case .cannotComplete: return true // Busy or hung: leave the click alone.
-        default: return false             // Nothing exposed here: paste as usual.
+        case .cannotComplete: return true
+        default: return false
         }
         guard let hit, owner(of: hit) == pid else { return false }
         var path: [Node] = []
         var current = hit
         for _ in 0..<hitPathDepth {
             let element = current
-            // A request the app could not answer in time is "can't tell", never "no".
             var answered = true
             func read(_ name: String) -> CFTypeRef? {
                 guard answered, let limit = timeout() else { answered = false; return nil }
@@ -208,7 +171,6 @@ enum ClickPasteTarget {
         return keepsCommand(path, at: point)
     }
 
-    /// Public to the fixture diagnostic, which records metadata only.
     static func snapshot(at point: CGPoint, pid: pid_t) -> Snapshot {
         var result = Snapshot(point: point)
         result.trusted = AXIsProcessTrusted()
@@ -222,7 +184,6 @@ enum ClickPasteTarget {
         var focusValue: CFTypeRef?
         let focusError = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focusValue)
         let focus = focusValue.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-        // A timeout is not "hidden": it waits for the next attempt.
         result.focusHidden = focus == nil && focusError != .cannotComplete
         result.focusOwnedByTarget = focus.map { owner(of: $0) == pid } ?? false
         result.focused = focus.map(describe)
@@ -245,14 +206,9 @@ enum ClickPasteTarget {
             if description.boundary { break }
             current = element(node, kAXParentAttribute)
         }
-        // Avoid walking all menus when explicit capabilities already suffice,
-        // or when the click is clearly unrelated to the focused destination.
         if [.retry("editability-unavailable"), .retry("window-paste-unavailable")].contains(result.assessment) {
             result.pasteEnabled = pasteCommandEnabled(in: app)
         }
-        // AX work is asynchronous and some apps rebuild the tree on a click.
-        // A result about an input that has since lost focus must not authorize
-        // pasting into a different input in that same app.
         if let focus, let latestFocus = element(app, kAXFocusedUIElementAttribute) {
             result.focusOwnedByTarget = result.focusOwnedByTarget && CFEqual(focus, latestFocus)
         } else { result.focusOwnedByTarget = false }
@@ -276,8 +232,6 @@ enum ClickPasteTarget {
         guard let menuBar = element(app, kAXMenuBarAttribute) else { return nil }
         var pending: [(AXUIElement, Int)] = [(menuBar, 0)]
         var visited = 0
-        // Read only the ordinary menu tree. No opening/highlighting/performing
-        // menu actions, and no localized menu titles are needed.
         let deadline = ProcessInfo.processInfo.systemUptime + 0.16
         while !pending.isEmpty, visited < 160, ProcessInfo.processInfo.systemUptime < deadline {
             let (node, depth) = pending.removeFirst()

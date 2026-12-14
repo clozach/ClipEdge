@@ -1,8 +1,6 @@
 import AppKit
 
-/// Only consumes keys while explicitly recording; Escape cancels without
-/// changing the stored shortcut. Bare typing is never a global shortcut.
-final class ClipboardShortcutRecorder: NSButton {
+final class ClipboardShortcutRecorder: ClipboardButton {
     private enum State { case idle, recording }
     private var recordingState = State.idle
     var shortcut = ClipboardShortcut.defaultQuickLook { didSet { refresh() } }
@@ -15,7 +13,6 @@ final class ClipboardShortcutRecorder: NSButton {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        bezelStyle = .rounded
         target = self
         action = #selector(beginRecording)
         refresh()
@@ -28,7 +25,7 @@ final class ClipboardShortcutRecorder: NSButton {
         recordingState = .recording
         window?.makeFirstResponder(self)
         onRecordingChange?()
-        onValidationError?("Press a shortcut using Control, Option, or Command.")
+        onValidationError?("")
         refresh()
     }
 
@@ -40,7 +37,7 @@ final class ClipboardShortcutRecorder: NSButton {
         }
         guard !event.isARepeat else { return }
         guard let shortcut = ClipboardShortcut(keyCode: UInt32(event.keyCode), modifiers: event.modifierFlags) else {
-            onValidationError?("Include Control, Option, or Command; plain typing and Shift alone are not global shortcuts.")
+            onValidationError?("Include ⌃, ⌥ or ⌘")
             return
         }
         recordingState = .idle
@@ -70,8 +67,12 @@ final class ClipboardShortcutRecorder: NSButton {
 
     private func refresh() {
         title = recordingState == .recording ? "Type shortcut…" : shortcut.displayString
-        setAccessibilityLabel("\(actionName) global shortcut")
+        spokenLabel = "\(actionName) global shortcut"
         setAccessibilityValue(recordingState == .recording ? "Recording shortcut" : shortcut.accessibilityDescription)
         toolTip = "Click to record a new global \(actionName) shortcut."
     }
+}
+
+extension ClipboardShortcutRecorder: ClipboardKeyCapture {
+    var capturesEveryKey: Bool { isRecording }
 }

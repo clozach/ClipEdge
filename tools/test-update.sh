@@ -1,7 +1,7 @@
 #!/bin/bash
-# Exercise the real update shell with local Git and fake native app operations.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source tools/release-kit-sources.sh
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/clipedge-update-tests.XXXXXX")
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/seed/tools" "$fixture/bin"

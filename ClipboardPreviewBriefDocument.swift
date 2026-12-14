@@ -1,13 +1,8 @@
 import AppKit
 
-/// A self-contained request to an agent for a better preview of one kind of
-/// copy: what was copied (formats and sizes, never content), what ClipEdge shows
-/// today, Al's note, where the code lives, how to test and what done means.
 struct ClipboardPreviewBrief: Equatable {
-    /// "iwork", "image", "text": names the project clipedge-preview-<slug>.
     let slug: String
     let heading: String
-    /// Bullets under "What was copied".
     let copied: [String]
     let ask: String
 
@@ -22,8 +17,6 @@ struct ClipboardPreviewBrief: Equatable {
         ask = trimmed.isEmpty ? Self.defaultAsk : trimmed
     }
 
-    /// The app-data name, else the kind, as a folder name: lowercase letters and
-    /// digits with hyphens between, at most 40 characters, never a path.
     static func slug(for entry: ClipboardEntry) -> String { slug(entry.appData?.name ?? kindWord(entry.kind)) }
     static func slug(_ name: String) -> String {
         var words: [String] = [], word = ""
@@ -48,7 +41,6 @@ struct ClipboardPreviewBrief: Equatable {
         }
     }
 
-    /// The kind as the heading names it, in ClipEdge's own words; kindWord stays the slug.
     static func kindTitle(_ kind: ClipboardKind) -> String {
         switch kind {
         case .image: return "image"
@@ -60,9 +52,7 @@ struct ClipboardPreviewBrief: Equatable {
         }
     }
 
-    /// The whole project file, frontmatter first. `project` is the folder's name
-    /// when the brief stands beside an earlier one at clipedge-preview-<slug>.
-    func document(on day: String, project: String? = nil) -> String {
+    func document(on day: String, project: String? = nil, attachmentLinks: [String] = []) -> String {
         let own = "clipedge-preview-\(slug)"
         let name = project ?? own
         let beside = name == own ? "" : " `projects/\(own)/AGENTS.md` already exists and is not an open ClipEdge brief, so this one stands beside it."
@@ -77,7 +67,7 @@ struct ClipboardPreviewBrief: Equatable {
         ---
         # \(heading)
 
-        Asked from ClipEdge's *Ask for a preview* on \(day). Nothing copied is in this file: formats and sizes only.\(beside)
+        Asked from ClipEdge's *Ask for a preview* on \(day). The clipboard summary lists formats and sizes only. The ask and any attachments are explicitly supplied.\(beside)
 
         ## What was copied
 
@@ -85,7 +75,7 @@ struct ClipboardPreviewBrief: Equatable {
 
         ## The ask
 
-        \(ask)
+        \(ask)\(Self.attachmentSection(attachmentLinks))
 
         ## Where the code lives
 
@@ -104,17 +94,20 @@ struct ClipboardPreviewBrief: Equatable {
         """
     }
 
-    /// Appended to an existing project: the newer copy's shape and note.
-    func request(on day: String) -> String {
+    func request(on day: String, attachmentLinks: [String] = []) -> String {
         """
 
         ## Request on \(day)
 
         \(copied.map { "- \($0)" }.joined(separator: "\n"))
 
-        \(ask)
+        \(ask)\(Self.attachmentSection(attachmentLinks))
 
         """
+    }
+
+    private static func attachmentSection(_ links: [String]) -> String {
+        links.isEmpty ? "" : "\n\n### Attachments\n\n" + links.map { "- \($0)" }.joined(separator: "\n")
     }
 
     private static let codeMap = [
@@ -127,8 +120,6 @@ struct ClipboardPreviewBrief: Equatable {
         "`projects/clipedge/src/tests/AppDataTests.swift` — the app-data suite: recognition, tabs, every surface, write-back."
     ]
 
-    /// Formats with their sizes, what is present, and what ClipEdge shows today.
-    /// Never the copy's content: no words, addresses, file names or keys.
     private static func copied(_ entry: ClipboardEntry) -> [String] {
         var lines: [String] = []
         lines.append(entry.appData.map { "App: \($0.name) (its own clipboard format)" } ?? "App: none (no app's own format)")
@@ -167,7 +158,6 @@ struct ClipboardPreviewBrief: Equatable {
         case .image:
             let caption = entry.appData.map { ", captioned “\($0.title)” and “\(ClipboardAppData.explanation)”" } ?? ""
             return "title “Image”, facts “\(facts)”, card: the picture\(caption)"
-        // A lone address is a link however it arrived: its site is never written here.
         case .link: return "title: the address, facts: its site, card: the address"
         case .html(let html) where html.address != nil: return "title: the address, facts: its site, card: the address"
         case .text, .html: return "title: its first words, facts “\(facts)”, card: its words"

@@ -1,13 +1,9 @@
 import AppKit
 
-/// The menu bar menu's part in the sample history: the visible way back while the sample
-/// shows, the two Option items (*Use Sample History*, *Add “…” to Sample History*), and the
-/// icon that says which history is showing, so the sample is never left on unnoticed.
 final class ClipboardSampleHistoryMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private let store: ClipboardStore
     private weak var statusItem: NSStatusItem?
     private(set) var source: ClipboardHistorySource
-    /// The sample's fingerprints as of the file's last change; Terminal edits change the file.
     private var known: (changed: Date?, fingerprints: Set<String>)?
     let banner = NSMenuItem(title: "Showing Sample History · Use Real History", action: #selector(toggle), keyEquivalent: "")
     let toggleItem = NSMenuItem(title: "Use Sample History", action: #selector(toggle), keyEquivalent: "")
@@ -18,7 +14,6 @@ final class ClipboardSampleHistoryMenu: NSObject, NSMenuDelegate, NSMenuItemVali
         self.source = source
         super.init()
         for item in [banner, toggleItem, addItem] { item.target = self }
-        // The easter egg: holding Option turns the items just above these into them.
         for item in [toggleItem, addItem] {
             item.keyEquivalentModifierMask = [.option]
             item.isAlternate = true
@@ -46,7 +41,6 @@ final class ClipboardSampleHistoryMenu: NSObject, NSMenuDelegate, NSMenuItemVali
         return !sampleFingerprints.contains(newest.fingerprint)
     }
 
-    /// What Add would do, said before it is chosen: which item, or why it can't.
     static func addTitle(onSample: Bool, newest: ClipboardEntry?, inSample: (String) -> Bool) -> String {
         if onSample { return "Copy Something to Add It to Sample History" }
         guard let newest else { return "Add Newest Item to Sample History" }
@@ -72,10 +66,9 @@ final class ClipboardSampleHistoryMenu: NSObject, NSMenuDelegate, NSMenuItemVali
         refreshIcon()
     }
 
-    /// The first switch seeds the sample from the real history in memory; later ones keep it.
     private func seedIfNeeded() {
         guard let url = ClipboardHistorySource.sample.url(), !ClipboardHistoryFile.exists(url) else { return }
-        ClipboardHistoryFile.write(ClipboardSampleHistory.seed(from: store.entries).map(ClipboardHistoryFile.record), to: url)
+        ClipboardHistoryFile.write(ClipboardSampleHistory.seedRecords(from: store.entries), to: url)
     }
 
     @objc private func addNewest() {

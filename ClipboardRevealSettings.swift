@@ -1,6 +1,5 @@
 import Foundation
 
-/// The tab cannot be visible while its drawer is disabled.
 enum ClipboardDrawerAvailability: String, CaseIterable {
     case visibleTab, hiddenTab, disabled
     var drawerEnabled: Bool { self != .disabled }
@@ -13,26 +12,10 @@ enum ClipboardShortcutAction {
 
 enum ClipboardRevealMode: String, CaseIterable {
     case instant, delayed, click
-
-    var title: String {
-        switch self {
-        case .instant: return "Instant on hover"
-        case .delayed: return "Delayed hover"
-        case .click: return "Click to open"
-        }
-    }
 }
 
-/// Where a cursor magnet can come from; each can be turned off on its own.
 enum ClipboardMagnetSource: String, CaseIterable {
     case copy, drawer, window
-    var title: String {
-        switch self {
-        case .copy: return "On copy"
-        case .drawer: return "From the drawer"
-        case .window: return "From the window"
-        }
-    }
 }
 
 enum ClipboardRevealBehavior: Equatable {
@@ -41,8 +24,6 @@ enum ClipboardRevealBehavior: Equatable {
     case click
 }
 
-/// One shared preference object for the pointer sampler and native settings.
-/// A nil defaults store keeps fixtures separate from the installed app.
 final class ClipboardRevealSettings {
     static let didChange = Notification.Name("ClipEdgeRevealSettingsDidChange")
     private static let modeKey = "ClipEdgeRevealMode"
@@ -53,18 +34,14 @@ final class ClipboardRevealSettings {
     private static let drawerAvailabilityKey = "ClipEdgeDrawerAvailability"
     private static let magnetsKey = "ClipEdgeMagnetsEnabled"
     private static let magnetSourcesKey = "ClipEdgeMagnetSources"
-    /// One key per direction: only its current duration is kept. (Each direction's ease, under
-    /// ClipEdgeDrawer…Ease, is no longer read or written; a stored one is ignored.)
     private static let motionKeys: [ClipboardDrawerDirection: String] = [
         .opening: "ClipEdgeDrawerOpeningDuration", .closing: "ClipEdgeDrawerClosingDuration"]
-    /// Percentages, one key each (2026-10-16).
     private static let textSizeKey = "ClipEdgeTextSize"
     private static let thumbnailSizeKey = "ClipEdgeThumbnailSize"
     private static let previewSizeKey = "ClipEdgePreviewSize"
-    /// The hover delay, in seconds: as shipped, and the longest.
+    static let sizesRebasedKey = "ClipEdgeSizesRebased2026-11-30"
     static let standardDelay: TimeInterval = 0.35
     static let longestDelay: TimeInterval = 2
-    /// The longest close delay near the edge, in seconds: as shipped, and the longest.
     static let standardDismissalDelay: TimeInterval = 0.5
     static let longestDismissalDelay: TimeInterval = 3
     private let defaults: UserDefaults?
@@ -96,6 +73,7 @@ final class ClipboardRevealSettings {
         storedMagnetsEnabled = (defaults?.object(forKey: Self.magnetsKey) as? NSNumber)?.boolValue ?? true
         storedMagnetSources = (defaults?.stringArray(forKey: Self.magnetSourcesKey))
             .map { Set($0.compactMap(ClipboardMagnetSource.init(rawValue:))) } ?? Set(ClipboardMagnetSource.allCases)
+        Self.rebaseSavedSizes(in: defaults)
         func percent(_ key: String) -> Double { (defaults?.object(forKey: key) as? NSNumber)?.doubleValue ?? 100 }
         storedSizes = ClipboardSizes(text: percent(Self.textSizeKey), thumbnails: percent(Self.thumbnailSizeKey), preview: percent(Self.previewSizeKey)).valid
         for (direction, key) in Self.motionKeys {
@@ -104,7 +82,6 @@ final class ClipboardRevealSettings {
         }
     }
 
-    /// How large ClipEdge draws its text, its list thumbnails and Quick Look's preview.
     var sizes: ClipboardSizes {
         get { storedSizes }
         set {
@@ -118,7 +95,15 @@ final class ClipboardRevealSettings {
         }
     }
 
-    /// How the drawer slides in one direction; the drawer reads it at each move.
+    static func rebaseSavedSizes(in defaults: UserDefaults?) {
+        guard let defaults, !defaults.bool(forKey: sizesRebasedKey) else { return }
+        for (key, saved) in [(textSizeKey, ClipboardSizes.Saved.text), (thumbnailSizeKey, .thumbnails)] {
+            guard let old = (defaults.object(forKey: key) as? NSNumber)?.doubleValue else { continue }
+            defaults.set(ClipboardSizes.rebased(old, saved), forKey: key)
+        }
+        defaults.set(true, forKey: sizesRebasedKey)
+    }
+
     func drawerMotion(for direction: ClipboardDrawerDirection) -> ClipboardDrawerMotionProfile {
         storedMotion[direction] ?? .standard
     }
@@ -153,8 +138,6 @@ final class ClipboardRevealSettings {
     }
 
     var behavior: ClipboardRevealBehavior {
-        // A hidden tab has no click target. Preserve the user's visible-tab
-        // preference while keeping its saved edge location available on hover.
         if drawerAvailability == .hiddenTab, mode == .click { return .instant }
         switch mode {
         case .instant: return .instant
@@ -204,16 +187,14 @@ final class ClipboardRevealSettings {
         }
     }
 
-    /// Reject ClipEdge's own collisions before touching a live registration.
     func shortcutConflict(_ shortcut: ClipboardShortcut, for action: ClipboardShortcutAction) -> String? {
-        if shortcut == .history { return "Clipboard History" }
-        if shortcut == .plainPaste { return "Paste Top Item as Plain Text" }
+        if shortcut == .history { return "Palette" }
+        if shortcut == .plainPaste { return "Plain paste" }
         if action == .drawer, shortcut == storedShortcut { return "Quick Look" }
-        if action == .quickLook, shortcut == storedDrawerShortcut { return "Show / Hide Clipboard" }
+        if action == .quickLook, shortcut == storedDrawerShortcut { return "Drawer" }
         return nil
     }
 
-    /// The one switch for every cursor magnet; turning it off keeps the per-source choices.
     var magnetsEnabled: Bool {
         get { storedMagnetsEnabled }
         set {
@@ -234,7 +215,6 @@ final class ClipboardRevealSettings {
         }
     }
 
-    /// A magnet shows only when the switch is on and its source is chosen.
     func showsMagnet(for source: ClipboardMagnetSource) -> Bool {
         storedMagnetsEnabled && storedMagnetSources.contains(source)
     }
@@ -248,8 +228,6 @@ final class ClipboardRevealSettings {
     }
 }
 
-/// Time is injected so leaving/re-entering and changing mode can be verified
-/// without sleeping or moving the user's pointer.
 struct ClipboardRevealTrigger {
     private var enteredAt: TimeInterval?
     private var previousBehavior: ClipboardRevealBehavior?

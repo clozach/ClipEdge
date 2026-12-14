@@ -1,8 +1,6 @@
 import AppKit
 import CryptoKit
 
-/// Explicit integration-fixture mode keeps the real clipboard only in memory.
-/// Restore it only if a known fixture payload is still there: a new user copy wins.
 final class ClipboardFixtureLease {
     private let original: [ClipboardPayload]
     private var owned: Set<String> = []

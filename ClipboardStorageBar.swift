@@ -1,23 +1,14 @@
 import AppKit
 
-/// The disk as one bar (Al, 2026-10-16): a hairline-outlined strip, at the left what everything
-/// else uses, then ClipEdge's history (never narrower than half a point, in a bright color), then
-/// the free space in light gray. *Used* and *Free* sit above the bar, centered over their parts, in
-/// their colors; *ClipEdge* sits below its part, in its color. Each name is followed, in a fainter
-/// tone of its color, by its size and share (*Used · 358 GB | 17%*), the pair centered as one. The
-/// exact numbers are its tooltip and what VoiceOver reads.
 final class ClipboardStorageBar: NSView {
     static let usedColor = NSColor.systemBlue
     static let clipEdgeColor = NSColor.systemPink
-    /// Light gray as a fill; the same gray, at full strength, reads as its label.
     static let freeColor = NSColor.systemGray
     static let freeFill = NSColor.systemGray.withAlphaComponent(0.28)
     static let barHeight: CGFloat = 10
-    /// The narrowest ClipEdge's part gets, however small its share.
     static let sliver: CGFloat = 0.5
     private static let font = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let usageFont = NSFont.systemFont(ofSize: 11)
-    /// How faint a label's size and share are beside its name.
     static let usageAlpha: CGFloat = 0.55
     private static let labelHeight: CGFloat = 14
     private static let gap: CGFloat = 3
@@ -40,7 +31,6 @@ final class ClipboardStorageBar: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.labelHeight * 2 + Self.gap * 2 + Self.barHeight) }
 
-    /// Where the bar and its three parts are, in this view's bounds.
     var parts: (bar: NSRect, used: NSRect, clipEdge: NSRect, free: NSRect) {
         let bar = NSRect(x: 0, y: Self.labelHeight + Self.gap, width: bounds.width, height: Self.barHeight)
         let shares = report?.shares ?? (used: 0, clipEdge: 0, free: 1)
@@ -53,9 +43,6 @@ final class ClipboardStorageBar: NSView {
         return (bar, used, clipEdge, free)
     }
 
-    /// Each label's frame: centered on its part, kept inside the view, *Used* and *Free* never
-    /// overlapping (the narrower part's label gives way at the edge).
-    /// A label as drawn: its name in `color`, then " · " and its usage in a fainter tone.
     static func label(_ name: String, usage: String?, color: NSColor) -> NSAttributedString {
         let text = NSMutableAttributedString(string: name, attributes: [.font: font, .foregroundColor: color])
         if let usage {
@@ -63,7 +50,6 @@ final class ClipboardStorageBar: NSView {
         }
         return text
     }
-    /// The three labels, with their usage once there is a report.
     var labels: (used: NSAttributedString, free: NSAttributedString, clipEdge: NSAttributedString) {
         let usage = report?.usage
         return (Self.label("Used", usage: usage?.used, color: Self.usedColor),

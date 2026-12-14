@@ -2,7 +2,6 @@ import AppKit
 import UniformTypeIdentifiers
 
 final class ClipboardStore {
-    /// Posted with every `onChange`, for surfaces other than the drawer.
     static let didChange = Notification.Name("ClipEdgeHistoryDidChange")
     private(set) var entries: [ClipboardEntry] = []
     var onChange: (() -> Void)?
@@ -12,16 +11,11 @@ final class ClipboardStore {
     private let pasteboard: NSPasteboard
     private var persistenceURL: URL?
     private let persistenceQueue = DispatchQueue(label: "local.codex.ClipEdge.persistence", qos: .utility)
-    /// What the history may hold: 1% of the free space on its disk (Al, 2026-10-16), read at most
-    /// once a minute; `measureStorage` reads it (tests give their own).
     var measureStorage: () -> ClipboardStorageBudget? = { nil }
     private var budget: ClipboardStorageBudget?
-    /// The most items kept, whatever the budget (`ClipboardStorageBudget.ceiling`; tests lower it).
     var itemCeiling = ClipboardStorageBudget.ceiling
     private var budgetMeasuredAt: Date?
-    /// Every format's bytes of every item kept.
     var usedBytes: Int64 { entries.reduce(0) { $0 + $1.byteCount } }
-    /// The budget and the bytes kept, for the floppy warning; nil when the disk cannot be read.
     var storageReport: ClipboardStorageReport? { currentBudget().map { ClipboardStorageReport(budget: $0, usedBytes: usedBytes) } }
     private let maximumPayloadBytes = 32 * 1_024 * 1_024
     private var timer: Timer?
@@ -40,11 +34,11 @@ final class ClipboardStore {
         }
     }
     private var holdingRevision: UInt64 = 0
-    private var heldItem: HeldItem? { didSet { holdingRevision &+= 1 } }
+    private var heldItem: HeldItem? { didSet { holdingRevision &+= 1; onHeldItemChange?() } }
+    var onHeldItemChange: (() -> Void)?
     private var stagedEntry: ClipboardEntry? { heldItem?.entry }
     private var cycle = ClipboardCycle()
     var onExternalCopy: (() -> Void)?
-    /// Settings › Cursor magnets › On copy: when false, a copy joins the history without riding the cursor.
     var attachesCopiesToCursor: () -> Bool = { true }
     var onRemove: ((ClipboardEntry) -> Void)?
     private let searchIndexer: ClipboardSearchIndexer
@@ -60,8 +54,6 @@ final class ClipboardStore {
         return nil
     }
 
-    /// Which Settings › Cursor magnets choice covers what is held, if it rides the pointer.
-    /// A preview rides it only after the drawer hands it over, so it counts as the drawer's.
     var heldMagnetSource: ClipboardMagnetSource? {
         switch heldItem {
         case .copied: return .copy
@@ -69,6 +61,22 @@ final class ClipboardStore {
         case .previewed: return .drawer
         case nil: return nil
         }
+    }
+
+    var magnetAnnouncement: [String: Any] {
+        let kind: String
+        switch heldItem {
+        case .pickedUp: kind = "pickedUp"
+        case .previewed: kind = "previewed"
+        case .copied: kind = "copied"
+        case nil: return ["state": "released"]
+        }
+        return ["state": "held", "kind": kind, "changeCount": pasteboard.changeCount]
+    }
+
+    func consumeMagnet(atChangeCount count: Int) {
+        guard heldItem != nil, pasteboard.changeCount == count else { return }
+        dropStaging()
     }
 
     convenience init() {
@@ -88,7 +96,6 @@ final class ClipboardStore {
         }
     }
 
-    /// The budget, read again when a minute old (or when asked to).
     private func currentBudget(remeasure: Bool = false) -> ClipboardStorageBudget? {
         if remeasure || budgetMeasuredAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true {
             budget = measureStorage()
@@ -97,17 +104,18 @@ final class ClipboardStore {
         return budget
     }
 
-    /// Lets go of the oldest items until the history fits its budget and the ceiling; the newest
-    /// always stays. Returns what went.
     @discardableResult
     private func trimToBudget(remeasure: Bool = false) -> [ClipboardEntry] {
         let limit = currentBudget(remeasure: remeasure)?.limit ?? .max
         var used = usedBytes, evicted: [ClipboardEntry] = []
-        while entries.count > 1, entries.count > itemCeiling || used > limit {
-            let oldest = entries.removeLast()
-            used -= oldest.byteCount
-            evicted.append(oldest)
+        guard entries.count > itemCeiling || used > limit else { return [] }
+        for entry in entries.dropFirst().reversed() where !entry.isPinned {
+            if entries.count - evicted.count <= itemCeiling && used <= limit { break }
+            used -= entry.byteCount
+            evicted.append(entry)
         }
+        let ids = Set(evicted.map(\.id))
+        entries.removeAll { ids.contains($0.id) }
         return evicted
     }
 
@@ -140,6 +148,10 @@ final class ClipboardStore {
     @discardableResult
     func saveNow() -> Bool {
         checkForChanges()
+        return persistNow()
+    }
+
+    private func persistNow() -> Bool {
         pendingPersistenceWorkItem?.cancel()
         pendingPersistenceWorkItem = nil
         guard let persistenceURL else { return true }
@@ -151,11 +163,22 @@ final class ClipboardStore {
         return didSave
     }
 
-    /// The file this history saves to.
+    func applyPinChanges(_ changes: [(ClipboardEntry, ClipboardPin?)]) -> Bool {
+        let changed = changes.filter { $0.0.pin != $0.1 }
+        guard !changed.isEmpty else { return true }
+        let previous = changed.map { ($0.0, $0.0.pin) }
+        for (entry, pin) in changed { entry.pin = pin }
+        guard persistNow() else {
+            for (entry, pin) in previous { entry.pin = pin }
+            schedulePersistence()
+            return false
+        }
+        notifyChange()
+        return true
+    }
+
     var historyURL: URL? { persistenceURL }
 
-    /// Saves this history, then shows and records into the one at `url`. Whatever is held goes
-    /// back first. The clipboard's present contents join neither history: switching is not a copy.
     func switchHistory(to url: URL?) {
         checkForChanges()
         cancelStaging()
@@ -199,8 +222,6 @@ final class ClipboardStore {
         _ = stage(entry, pickedUpFrom: source)
     }
 
-    /// Make an entry the clipboard's current item and the top of history with
-    /// nothing held: the history window and Send to paste it straight away.
     @discardableResult
     func makeCurrent(_ entry: ClipboardEntry) -> Bool {
         checkForChanges()
@@ -216,16 +237,12 @@ final class ClipboardStore {
         return true
     }
 
-    /// Text ClipEdge itself copies (a selection's Copy as text): one plain copy on the
-    /// clipboard, which the history then takes as it takes any copy, as its newest entry.
     @discardableResult
     func copyText(_ text: String) -> Bool {
         guard !text.isEmpty else { checkForChanges(); endPlainTextPaste(); return false }
         return copy(.text(text))
     }
 
-    /// One part of an entry copied from its raw data (a flavor, or text selected in it), or a
-    /// selection's text: the history takes it as any copy, as its newest entry.
     @discardableResult
     func copy(_ part: ClipboardRawCopy) -> Bool {
         checkForChanges()
@@ -235,11 +252,6 @@ final class ClipboardStore {
         return true
     }
 
-    /// Lend the clipboard a plain-text copy of what it holds, for one paste.
-    /// A tracked entry lends its text (or its facts and paths); an untracked
-    /// clipboard lends its own string; an empty one takes the top entry first.
-    /// Given `text` (a selection's Paste as text), it lends that instead, and
-    /// what the clipboard held returns afterwards all the same.
     func beginPlainTextPaste(lending given: String? = nil) -> Int? {
         checkForChanges()
         endPlainTextPaste()
@@ -252,7 +264,6 @@ final class ClipboardStore {
             pasteboard, historyID: currentClipboardEntryID, limit: maximumPayloadBytes) else { return nil }
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
-        // Clipboard managers, this one included, skip a transient copy.
         item.setData(Data(), forType: Self.transientType)
         if original.payloads.contains(where: { $0.values.contains { $0.type == Self.concealedType } }) {
             item.setData(Data(), forType: Self.concealedType)
@@ -267,7 +278,11 @@ final class ClipboardStore {
         return plainLoanTokens
     }
 
-    /// Put the lent clipboard back, unless something newer was copied meanwhile.
+    func plainTextAwaitsPictureWords() -> Bool {
+        checkForChanges()
+        return entries.first { $0.id == currentClipboardEntryID }?.isReadingPictureWords ?? false
+    }
+
     func endPlainTextPaste(_ token: Int? = nil) {
         guard let loan = plainLoan, token == nil || token == loan.token else { return }
         plainLoan = nil
@@ -326,8 +341,6 @@ final class ClipboardStore {
         onStagingChange?(.cancelled(entry))
     }
 
-    /// A non-editable/failed click ends the hold, but is not a history use.
-    /// Keep the selected payload available for a subsequent explicit paste.
     func dropStaging() {
         let dropRevision = holdingRevision
         checkForChanges()
@@ -340,8 +353,6 @@ final class ClipboardStore {
     func commitStagedPaste() {
         let pastedRevision = holdingRevision
         checkForChanges()
-        // An external copy can land during the dismissal delay, before our
-        // regular poll sees it. Leave that newly attached payload in hand.
         guard let entry = stagedEntry, holdingRevision == pastedRevision else { return }
         resetCycle()
         heldItem = nil
@@ -353,8 +364,6 @@ final class ClipboardStore {
     @discardableResult
     func remove(_ entry: ClipboardEntry) -> Bool { remove([entry]) }
 
-    /// Deletes these entries for good, those still in the history, saving once: a selection's
-    /// Delete N… as one change. An entry already gone is skipped, never an error.
     @discardableResult
     func remove(_ doomed: [ClipboardEntry]) -> Bool {
         checkForChanges()
@@ -366,11 +375,8 @@ final class ClipboardStore {
         return saveNow()
     }
 
-    /// One entry out of the history, with everything that still pointed at it.
     private func drop(_ entry: ClipboardEntry) {
         entries.removeAll { $0.id == entry.id }
-        // Deleting a history item also retires any temporary undo copy of it.
-        // Cancelling another pickup must not resurrect that deleted payload.
         if heldItem?.restorePoint?.historyID == entry.id {
             let empty = ClipboardRestorePoint(payloads: [], historyID: nil)
             switch heldItem {
@@ -414,7 +420,6 @@ final class ClipboardStore {
         currentClipboardEntryID = nil
         guard let pasteboardItems = pasteboard.pasteboardItems, !pasteboardItems.isEmpty else { return }
 
-        // Respect the conventions used by password managers and ephemeral clipboard providers.
         let excludedTypes = [
             NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
             NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
@@ -471,7 +476,6 @@ final class ClipboardStore {
     }
 
     @discardableResult
-    /// Without a source the entry is previewed; with one it is picked up from there.
     private func stage(_ entry: ClipboardEntry, pickedUpFrom source: ClipboardMagnetSource? = nil) -> Bool {
         let original: ClipboardRestorePoint
         switch heldItem {
@@ -492,7 +496,6 @@ final class ClipboardStore {
         onStagingChange?(.pickedUp(entry))
     }
 
-    /// Searchable text, disk facts and thumbnails arrive later, off the main thread.
     private func deriveDetails(_ entry: ClipboardEntry) {
         indexText(entry)
         guard !entry.fileURLs.isEmpty else { return }
@@ -509,19 +512,19 @@ final class ClipboardStore {
             switch preview {
             case .image(let image):
                 entry.kind = .image
-                entry.thumbnail = image.preview
+                entry.picture = .thumbnail(image.preview)
                 self?.indexText(entry, image: image.pixels)
-            case .icon(let image), .thumbnail(let image):
-                // A late lower-quality result must not replace a confirmed image.
+            case .icon(let image):
                 guard !entry.isImage else { return }
-                entry.thumbnail = image
+                entry.picture = .icon(image)
+            case .thumbnail(let image):
+                guard !entry.isImage else { return }
+                entry.picture = .thumbnail(image)
             }
             self?.notifyChange()
         })
     }
 
-    /// A picture's text is read once and kept beside its item, so a launch does not read every
-    /// picture again; a file's text is read afresh, since the file can change.
     private func indexText(_ entry: ClipboardEntry, image: CGImage? = nil) {
         guard entry.isImage || !entry.fileURLs.isEmpty else { return }
         let keepsText = entry.isImage && entry.fileURLs.isEmpty && image == nil
@@ -538,7 +541,6 @@ final class ClipboardStore {
             entry.searchIndex = result
             if keepsText, case .ready(let text) = result, let url = self.persistenceURL {
                 let fingerprint = entry.fingerprint
-                // After the item's own save, which runs first on the same queue.
                 self.persistenceQueue.async { ClipboardHistoryFile.saveText(text, of: fingerprint, in: url) }
             }
             self.notifyChange()
@@ -592,10 +594,13 @@ final class ClipboardStore {
             guard let records = try ClipboardHistoryFile.read(persistenceURL) else { return }
             var loadedEntries: [ClipboardEntry] = []
             var seenFingerprints = Set<String>()
-            for record in records.prefix(itemCeiling) {
+            var skippedForCapacity = false
+            for record in records {
+                guard record.pin != nil || loadedEntries.count < max(1, itemCeiling) else {
+                    skippedForCapacity = true
+                    continue
+                }
                 guard isValidForPersistence(record.payloads) else { continue }
-                // An item from the store is in a folder named by its fingerprint; hashing every byte
-                // of a large history at launch would read all of it from disk.
                 let fingerprint = record.fromStore ? record.fingerprint : ClipboardHistoryFile.fingerprint(for: record.payloads)
                 guard fingerprint == record.fingerprint,
                       seenFingerprints.insert(fingerprint).inserted else { continue }
@@ -606,9 +611,7 @@ final class ClipboardStore {
             let trimmed = !trimToBudget(remeasure: true).isEmpty
             entries.forEach(deriveDetails)
             notifyChange()
-            // A history read from its old file moves into its store now (the old file stays as it
-            // was); one that lost items to the budget saves without them.
-            if records.contains(where: { !$0.fromStore }) || trimmed { schedulePersistence() }
+            if records.contains(where: { !$0.fromStore }) || skippedForCapacity || trimmed { schedulePersistence() }
         } catch {
             ClipboardHistoryFile.quarantine(persistenceURL)
         }

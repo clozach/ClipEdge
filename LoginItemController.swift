@@ -46,7 +46,6 @@ final class LoginItemController: NSObject, NSMenuItemValidation {
     }
 
     @objc private func toggleLoginItem() {
-        // A menu choice is also an explicit decision; don't ask again next launch.
         UserDefaults.standard.set(true, forKey: promptPreference)
         switch SMAppService.mainApp.status {
         case .enabled:

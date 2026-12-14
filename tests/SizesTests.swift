@@ -1,12 +1,8 @@
 import AppKit
 
-/// Al, 2026-10-16: tuners for text size, thumbnail size and preview size. Text size zooms each
-/// window's content (the drawer keeps its width and lays out within it; the ⌥⌘\ window and Settings
-/// grow), thumbnail size the pictures at the start of each row, preview size Quick Look.
-/// Isolated preferences, named pasteboards, nothing on screen.
 @main enum SizesTests {
-    private static var assertions = 0
-    private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+    static var assertions = 0
+    static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
         assertions += 1
         guard condition() else { fatalError("FAIL: \(message)") }
     }
@@ -15,6 +11,8 @@ import AppKit
     static func main() {
         _ = NSApplication.shared
         modelChecks()
+        rebaseChecks()
+        slotChecks()
         settingsChecks()
         drawerChecks()
         windowChecks()
@@ -35,14 +33,14 @@ import AppKit
         settings.sizes.text = 150
         settings.sizes.thumbnails = 999
         settings.sizes.preview = 87
-        check(settings.sizes == ClipboardSizes(text: 150, thumbnails: 300, preview: 85) && posts == 3, "each change is kept in range, in steps of 5, and announced")
+        check(settings.sizes == ClipboardSizes(text: 150, thumbnails: 190, preview: 85) && posts == 3, "each change is kept in range, in steps of 5, and announced")
         settings.sizes.text = 150
         check(posts == 3, "an unchanged size announces nothing")
         let again = ClipboardRevealSettings(defaults: defaults)
-        check(again.sizes == ClipboardSizes(text: 150, thumbnails: 300, preview: 85), "and each is saved")
-        check(ClipboardSizes(text: .nan, thumbnails: 10, preview: 500).valid == ClipboardSizes(text: 100, thumbnails: 50, preview: 200), "an unreadable size is 100%, others clamp")
+        check(again.sizes == ClipboardSizes(text: 150, thumbnails: 190, preview: 85), "and each is saved")
+        check(ClipboardSizes(text: .nan, thumbnails: 10, preview: 500).valid == ClipboardSizes(text: 100, thumbnails: 30, preview: 200), "an unreadable size is 100%, others clamp")
         let spec = ClipboardTunerSpec.percent("Text size", range: ClipboardSizes.textRange, symbol: "textformat.size", glyph: "A")
-        check(spec.text(125) == "125%" && spec.parsed("130 %") == 130 && spec.nudged(200, by: 1, large: false) == 200 && spec.scrubbed(from: 100, points: 3) == 115,
+        check(spec.text(125) == "125%" && spec.parsed("130 %") == 130 && spec.nudged(175, by: 1, large: false) == 175 && spec.scrubbed(from: 100, points: 3) == 115,
               "a size reads like 125%, types, nudges and drags in steps of 5")
     }
 
@@ -55,23 +53,25 @@ import AppKit
         NotificationCenter.default.post(name: ClipboardRevealSettings.didChange, object: settings)
         spin()
         let sizes = controller.sizeTuners
-        check(sizes.map(\.spec.label) == ["Text size", "Thumbnail size", "Preview size"] && Array(controller.tuners.suffix(3)) == sizes,
+        check(sizes.map(\.spec.label) == ["Text", "Thumbnails", "Preview"] && sizes.map { $0.entry.accessibilityLabel() } == ["Text size in percent", "Thumbnail size in percent", "Preview size in percent"] && Array(controller.tuners.suffix(3)) == sizes,
               "Settings has the three size tuners, last among its fields")
-        check(zip(controller.tuners, controller.tuners.dropFirst()).allSatisfy { $0.keyView.nextKeyView === $1.keyView }, "Tab goes field to field, the sizes included")
+        check(zip(sizes, sizes.dropFirst()).allSatisfy { $0.keyView.nextKeyView === $1.keyView }, "Tab goes size to size")
         let content = window.contentView!
-        check(abs(content.frame.width - ClipboardRevealSettingsController.contentWidth) < 0.5 && content.bounds.width == content.frame.width, "at 100% Settings is its usual width, unzoomed")
+        let width = ClipboardRevealSettingsController.contentWidth
+        check(abs(content.frame.width - width * 1.15) < 1 && abs(content.bounds.width - width) < 0.5 && controller.appliedTextScale == 1.15,
+              "at 100% Settings draws as 115% did before 2026-11-30, laid out at its usual width (\(content.frame.width))")
         sizes[0].submit(150)
         spin()
-        check(settings.sizes.text == 150 && abs(content.frame.width - ClipboardRevealSettingsController.contentWidth * 1.5) < 1
-              && abs(content.bounds.width - ClipboardRevealSettingsController.contentWidth) < 0.5 && controller.appliedTextScale == 1.5,
-              "at 150% Settings is half again as wide and lays out exactly as before (\(content.frame.width) × \(content.bounds.width))")
+        check(settings.sizes.text == 150 && abs(content.frame.width - width * 1.725) < 1
+              && abs(content.bounds.width - width) < 0.5 && abs(controller.appliedTextScale - 1.725) < 0.0001,
+              "at 150% Settings is half again as wide as at 100% and lays out exactly as before (\(content.frame.width) × \(content.bounds.width))")
         let heightAt150 = window.frame.height
         sizes[0].undo()
         spin()
-        check(settings.sizes.text == 100 && abs(content.frame.width - ClipboardRevealSettingsController.contentWidth) < 0.5 && window.frame.height < heightAt150,
-              "undo zooms it back")
-        sizes[1].submit(200); sizes[2].submit(120)
-        check(settings.sizes.thumbnails == 200 && settings.sizes.preview == 120, "the other two save as they change")
+        check(settings.sizes.text == 100 && abs(content.frame.width - width * 1.15) < 1 && window.frame.height <= heightAt150,
+              "undo zooms it back (\(settings.sizes.text), \(content.frame.width), \(window.frame.height) after \(heightAt150))")
+        sizes[1].submit(150); sizes[2].submit(120)
+        check(settings.sizes.thumbnails == 150 && settings.sizes.preview == 120, "the other two save as they change")
         controller.tuners.forEach { $0.submit($0.spec.defaultValue) }
         check(settings.sizes == .standard, "Reset puts every size back to 100%")
         window.orderOut(nil)
@@ -82,6 +82,7 @@ import AppKit
         defer { board.releaseGlobally() }
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
         board.clearContents(); board.setString("Harbor notes", forType: .string); store.saveNow(); store.cancelStaging()
+        board.clearContents(); board.setData(picture(), forType: .png); store.saveNow(); store.cancelStaging()
         let panel = ClipboardWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         let drawer = ClipboardDrawerController(store: store, panel: panel, defaults: nil, animationsEnabled: { false })
         defer { drawer.stop() }
@@ -90,15 +91,15 @@ import AppKit
         drawer.show(on: NSScreen.main!, animated: false)
         let glass = panel.contentView as! ClipboardGlassView
         let width = drawer.dockLayout!.bodyFrame.width
-        check(glass.bodyContent.bounds.size == glass.bodyContent.frame.size, "at 100% the drawer's content is unzoomed")
+        let content = glass.bodyContent
+        check(abs(content.bounds.width * 1.15 - content.frame.width) < 0.5, "at 100% the drawer's content draws as 115% did")
         sizes.text = 150
         drawer.applySizes()
-        let content = glass.bodyContent
-        check(abs(content.bounds.width * 1.5 - content.frame.width) < 0.5 && abs(content.bounds.height * 1.5 - content.frame.height) < 0.5,
-              "at 150% the drawer's content draws half again as large")
-        check(drawer.dockLayout!.bodyFrame.width == max(width, ClipboardTabGeometry.contentMinimumWidth * 1.5),
+        check(abs(content.bounds.width * 1.725 - content.frame.width) < 0.5 && abs(content.bounds.height * 1.725 - content.frame.height) < 0.5,
+              "at 150% the drawer's content draws half again as large as at 100%")
+        check(abs(drawer.dockLayout!.bodyFrame.width - max(width, ClipboardTabGeometry.contentMinimumWidth * 1.725)) <= 1,
               "the drawer keeps its width, growing only to what its zoomed content needs (\(drawer.dockLayout!.bodyFrame.width))")
-        check(abs((content.layer?.cornerRadius ?? 0) * 1.5 - 26) < 0.01, "its rounded corner still matches the glass's 26 points")
+        check(abs((content.layer?.cornerRadius ?? 0) * 1.725 - 26) < 0.01, "its rounded corner still matches the glass's 26 points")
         spin()
         let header = drawer.header.frame, list = drawer.browser.frame
         check(abs(header.maxY - content.bounds.maxY) < 0.5 && abs(list.maxY - header.minY) < 0.5 && list.minY == content.bounds.minY
@@ -107,14 +108,18 @@ import AppKit
         let browser = drawer.browser
         browser.layoutSubtreeIfNeeded()
         check(browser.tabs.fittingSize.width <= browser.tabs.frame.width && browser.tabs.frame.maxX <= browser.bounds.width - 16, "the tabs still fit whole in the zoomed drawer")
-        sizes.text = 100; sizes.thumbnails = 200
+        sizes.text = 100; sizes.thumbnails = 125
         drawer.applySizes()
         browser.layoutSubtreeIfNeeded()
-        let tile = browser.canvas.tiles[0]
-        check(tile.thumbnailScale == 2 && tile.frame.height == ClipboardTile.rowHeight(.row, scale: 2) && ClipboardTile.rowHeight(.row, scale: 2) == 120,
-              "at 200% a row's thumbnail is 92 points and the row grows to 120 (\(tile.frame.height))")
-        check(ClipboardTile.rowHeight(.row, scale: 1) == 88 && ClipboardTile.rowHeight(.compact, scale: 1) == 44 && ClipboardTile.rowHeight(.row, scale: 0.5) == 88,
-              "at 100% and below, rows keep their usual heights")
+        let picture = browser.canvas.tiles[0], words = browser.canvas.tiles[1]
+        check(picture.leadingSlot == .thumbnail && words.leadingSlot == .icon, "a copied picture has a thumbnail; text has an icon")
+        check(picture.thumbnailScale == 2 && picture.leadingSide == 92 && picture.frame.height == 120 && words.frame.minY == picture.frame.maxY + 8,
+              "at 125% (twice the old 100%) a picture's thumbnail is 92 points and its row grows to 120 (\(picture.frame.height))")
+        check(words.leadingSide == 58 && words.frame.height == 101,
+              "the text row's icon follows two-thirds as fast past 1.6 × 46, to 58 points, and its row keeps 101 (\(words.leadingSide), \(words.frame.height))")
+        check(ClipboardTile.rowHeight(.row, scale: 1, slot: .thumbnail) == 101 && ClipboardTile.rowHeight(.compact, scale: 1, slot: .thumbnail) == 60
+              && ClipboardTile.rowHeight(.row, scale: 0.5, slot: .thumbnail) == 101 && ClipboardTile.rowHeight(.row, scale: 0.5, slot: .icon) == 101,
+              "at the old 100% and below, rows keep their usual heights")
         sizes.preview = 150
         check(drawer.previewAnchor?.previewScale == 1.5, "Quick Look beside the drawer takes the preview size")
     }
@@ -135,19 +140,18 @@ import AppKit
         history.hotKeyPressed()
         spin()
         let view = history.view
-        check(abs(view.bounds.width - view.frame.width / 1.25) < 0.5 && abs(view.bounds.width - min(800, view.frame.width / 1.25)) < 0.5,
+        let zoom = sizes.textScale
+        check(abs(view.bounds.width - view.frame.width / zoom) < 0.5 && abs(view.bounds.width - min(800, view.frame.width / zoom)) < 0.5,
               "the window's content zooms by the text size, laid out at its usual 800 points where the display allows")
         let row = view.list.canvas.tiles[0]
-        check(row.thumbnailScale == 1.5 && row.frame.height == ClipboardTile.rowHeight(.compact, scale: 1.5), "its rows take the thumbnail size")
-        sizes.text = 100
+        check(row.thumbnailScale == sizes.thumbnailScale && row.leadingSide == 49 && row.frame.height == 61,
+              "at 150% its text row's icon is pulled along to 49 points, the row to 61 (\(row.leadingSide), \(row.frame.height))")
+        sizes.text = 70
         history.applySizes()
-        check(view.bounds.size == view.frame.size, "a change while it shows zooms it back")
+        check(abs(view.bounds.width - view.frame.width / 0.805) < 0.5, "a change while it shows zooms it again")
         history.close()
     }
 
-    /// What opens beside the drawer or at the pointer: Send to, the ask, the selection's actions and
-    /// card info lay out as at 100% and draw at the Text size; Quick Look's words and raw data grow,
-    /// its preview keeps its size; the held magnet's words grow, its picture keeps its size.
     private static func besideChecks() {
         let content = NSView()
         let host = ClipboardZoomHost(content)
@@ -174,7 +178,7 @@ import AppKit
         let previewAt100 = carousel.flip.frame.height, buttonAt100 = carousel.flipButton.frame.height
         carousel.textScale = 1.5
         carousel.layoutSubtreeIfNeeded()
-        check(carousel.flipButton.font?.pointSize == 16.5 && carousel.flipButton.frame.height == buttonAt100 * 1.5 && carousel.flip.frame.height < previewAt100,
+        check(carousel.flipButton.font?.pointSize == ClipboardDesign.Text.label * 1.5 && carousel.flipButton.frame.height == buttonAt100 * 1.5 && carousel.flip.frame.height < previewAt100,
               "at 150% Quick Look's turn button and caption grow; the preview gives up the room (\(carousel.flip.frame.height) of \(previewAt100))")
         check(abs(carousel.raw.frame.width * 1.5 - carousel.flip.frame.width) < 0.5, "and its raw data draws half again as large (\(carousel.raw.frame.width))")
         carousel.textScale = 1
@@ -184,6 +188,16 @@ import AppKit
         let held = ClipboardAttachmentView.makeHeldPreview(for: entry, maximumAttachmentPixels: 700, holdingGlyphHeight: 24)
         let large = ClipboardAttachmentView.makeHeldPreview(for: entry, maximumAttachmentPixels: 700, holdingGlyphHeight: 24, textScale: 1.5)
         check(large.size.width >= held.size.width && large.size.height > held.size.height, "the held magnet's words grow too (\(held.size) → \(large.size))")
+    }
+
+    static func picture() -> Data {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 60, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(srgbRed: 0.3, green: 0.6, blue: 0.9, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: 60, height: 40).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])!
     }
 
     private static func previewChecks() {

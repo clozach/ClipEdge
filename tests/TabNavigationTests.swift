@@ -22,7 +22,6 @@ import AppKit
         let drawer = ClipboardDrawerController(store: store, magnetController: magnet, panel: panel, defaults: nil)
         defer { drawer.stop(); store.stop(); board.releaseGlobally() }
         let browser = drawer.browser
-        // The pointer moves onto every card it hovers.
         var moved = 0.0
         browser.canvas.pointer = { moved += 1; return NSPoint(x: moved, y: 0) }
         drawer.show(on: NSScreen.main!)
@@ -98,17 +97,14 @@ import AppKit
         testKeymapIsTheSource()
         testNonLatinLayouts()
         testStillPointer()
+        testVersionCornerOnEveryEdge()
         print("PASS: \(assertions) tab/navigation assertions; named board, no input injection")
     }
 
-    /// The drawer's single keys, through its panel as the keyboard delivers them: from the cards,
-    /// 0–3 choose a tab and / puts the keyboard in the search, text selected; there, 1 and / are text.
-    /// The tabs show their keys in full at the drawer's width. The history window keeps ⌘0–⌘3 and ⌘F.
     private static func testSingleKeys() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
         ClipboardDemo.seed(store, board: board)
-        // Enough text copies that the list scrolls well past one screen.
         for i in 0..<30 { board.clearContents(); board.setString("Review note \(i)", forType: .string); _ = store.saveNow() }
         store.cancelStaging()
         let panel = NavigationTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
@@ -123,17 +119,19 @@ import AppKit
                                              context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!)
         }
         let labels = browser.tabs.titles.map(\.plain)
-        check(labels == ["All 0", "Text 1", "Images 2", "Other 3"], "the drawer's tabs read their keys: \(labels)")
-        let spoken = (0..<browser.tabs.segmentCount).map { browser.tabs.label(forSegment: $0)! }
-        check(spoken == ["All, 0", "Text, 1", "Images, 2", "Other, 3"], "VoiceOver reads each tab's name, then its key: \(spoken)")
-        check(browser.tabs.fittingSize.width <= browser.tabs.frame.width && browser.tabs.frame.maxX + 8 <= browser.selectButton.frame.minX,
-              "every tab's name and key cap fits whole at the drawer's width (\(browser.tabs.fittingSize.width) of \(browser.tabs.frame.width) points)")
+        check(labels == ["All 0", "Text 1", "Images 2", "Colors 3"], "the drawer's tabs read their keys: \(labels)")
+        let shown = (0..<browser.tabs.segmentCount).map { browser.tabs.label(forSegment: $0)! }
+        let spoken = (browser.tabs.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityElement)?.accessibilityLabel() }
+        check(shown == ["All", "Text", "Images", "Colors"] && spoken == ["All, 0", "Text, 1", "Images, 2", "Colors, 3"],
+              "each tab shows its name alone; VoiceOver reads its name, then its key: \(shown), \(spoken)")
+        check(browser.tabs.fittingSize.width <= browser.tabs.frame.width && browser.tabs.frame.maxX + 8 <= browser.selectButton.frame.minX
+              && browser.selectButton.frame.maxX <= browser.bounds.width - 16,
+              "every tab's name fits whole at the drawer's default width and text size, Select beside them (\(browser.tabs.fittingSize.width) of \(browser.tabs.frame.width) points)")
         panel.makeFirstResponder(browser.canvas)
-        for (character, code, tab) in [("2", UInt16(19), ClipboardBrowserTab.images), ("3", 20, .other), ("1", 18, .text), ("0", 29, .all)] {
+        for (character, code, tab) in [("2", UInt16(19), ClipboardBrowserTab.images), ("3", 20, .colors), ("1", 18, .text), ("0", 29, .all)] {
             press(character, code)
             check(browser.currentTab == tab && panel.firstResponder === browser.canvas, "\(character) from the cards shows \(tab.title), and the cards keep the keyboard")
         }
-        // A number key keeps the chosen card where it is still listed, and shows it, so Return or ⌫ acts on a card in view.
         let far = browser.canvas.tiles.last { ClipboardBrowserTab.text.includes($0.entry) }!
         browser.canvas.choose(far.entry.id)
         press("1", 18)
@@ -150,19 +148,39 @@ import AppKit
         panel.makeFirstResponder(browser.canvas)
         press("f", 3, .command)
         check((panel.firstResponder as? NSTextView)?.delegate === browser.search, "⌘F still goes to the search")
-        // The history window's search always holds the keyboard: a bare 1 or f is text there; ⌘0–⌘3 and ⌘F act.
         func command(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags) -> ClipboardBrowserAction? {
             ClipboardKeymap.window.action(for: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
                                                                   characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!)
         }
         check(command("1", 18, []) == nil && command("f", 3, []) == nil && command(",", 43, []) == nil, "in the history window, 1, f and \",\" are typing")
-        check(command("0", 29, .command) == .tab(.all) && command("3", 20, .command) == .tab(.other) && command("f", 3, .command) == .find, "and ⌘0–⌘3 and ⌘F act")
+        check(command("0", 29, .command) == .tab(.all) && command("3", 20, .command) == .tab(.colors) && command("f", 3, .command) == .find, "and ⌘0–⌘3 and ⌘F act")
     }
 }
 
 extension TabNavigationTests {
-    /// Cards that appear or move under a still pointer never take the selection from the keyboard,
-    /// in the drawer as in the window (Al, 2026-10-11: one rule, both containers).
+    static func testVersionCornerOnEveryEdge() {
+        for edge in ClipboardDockEdge.allCases {
+            for text in [70.0, 100.0, 175.0] {
+                let scale = CGFloat(text / 100 * ClipboardSizes.textBase)
+                let body = NSRect(x: 40, y: 40, width: 380 * scale, height: 600 * scale)
+                let glass = ClipboardGlassView(frame: NSRect(x: 0, y: 0, width: 1_000 * scale, height: 800 * scale))
+                glass.contentScale = scale
+                glass.updateLayout(bodyRect: body, tabRect: NSRect(x: body.maxX, y: body.midY, width: 30, height: 90), edge: edge)
+                let content = glass.bodyContent
+                let browser = ClipboardBrowserView(frame: content.bounds)
+                content.addSubview(browser)
+                browser.layoutSubtreeIfNeeded()
+                let label = content.convert(browser.versionLabel.frame, from: browser)
+                let radius = (content.layer?.cornerRadius ?? 0)
+                let mask = NSBezierPath(roundedRect: content.bounds, xRadius: radius, yRadius: radius)
+                let corners = [NSPoint(x: label.minX, y: label.minY), NSPoint(x: label.maxX, y: label.minY),
+                               NSPoint(x: label.minX, y: label.maxY), NSPoint(x: label.maxX, y: label.maxY)]
+                check(radius == ClipboardDesign.Radius.drawer / scale && corners.allSatisfy(mask.contains) && label.maxX <= content.bounds.maxX - radius + 0.5,
+                      "docked \(edge) at text \(text)%, the version label sits wholly inside the drawer's rounded corner (\(label) in \(content.bounds), radius \(radius))")
+            }
+        }
+    }
+
     static func testStillPointer() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -197,9 +215,6 @@ extension TabNavigationTests {
         cards.tiles[1].onHover?()
         check(cards.selected?.entry === cards.tiles[1].entry, "once the pointer moves, hover chooses, as in the window")
     }
-    /// One keymap per container is the source of its keys and of every label naming them (Al,
-    /// 2026-10-11: one component, many containers, differences only by injection). Every tab, and a
-    /// key added to a keymap, reach that container's labels and handling with no other edit.
     static func testKeymapIsTheSource() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -210,13 +225,8 @@ extension TabNavigationTests {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil,
                              characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
         }
-        // One key of each reach, added alike to both keymaps: ⌃G acts anywhere, ⌃J anywhere but a
-        // field being typed in, ⌃U only from the cards. Each shows a tab, so what acted is plain.
-        let reaches: [(reach: ClipboardKeyReach, code: UInt16, tab: ClipboardBrowserTab)] = [(.anywhere, 5, .text), (.outsideText, 38, .images), (.cards, 32, .other)]
+        let reaches: [(reach: ClipboardKeyReach, code: UInt16, tab: ClipboardBrowserTab)] = [(.anywhere, 5, .text), (.outsideText, 38, .images), (.cards, 32, .colors)]
         let reachKeys = reaches.map { ClipboardKeyBinding(.code($0.code), .exactly([.control]), .tab($0.tab), $0.reach) }
-        /// The reaches whose key acts with the keyboard where `place` puts it, each delivered as AppKit
-        /// delivers it: the container's key monitor first, then the keyboard's holder (only the cards
-        /// hold keys of their own, so nothing else is sent it and nothing beeps).
         func acting(_ list: ClipboardBrowserList, monitor: (NSEvent) -> Bool, in window: NSWindow, from place: () -> Void) -> [ClipboardKeyReach] {
             reaches.filter { key in
                 list.choose(.all)
@@ -227,7 +237,6 @@ extension TabNavigationTests {
             }.map(\.reach)
         }
 
-        // The drawer, given its keymap with one key added: K, a second key for the search.
         let drawerKeys = ClipboardKeymap(bindings: ClipboardKeymap.drawer.bindings + [ClipboardKeyBinding(.character("k"), .exactly([]), .find, .cards, "K")] + reachKeys)
         let panel = NavigationTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let magnet = ClipboardMagnetController(panel: NavigationTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true), commandClickEnabled: false)
@@ -237,9 +246,10 @@ extension TabNavigationTests {
         drawer.show(on: NSScreen.main!)
         let drawerLabels = browser.tabs.titles.map(\.plain)
         check(drawerLabels == ClipboardBrowserTab.allCases.map { "\($0.title) \(drawerKeys.label(.tab($0))!)" }, "the drawer's tabs read its keymap's keys: \(drawerLabels)")
-        check(browser.search.placeholderHint.plain.hasSuffix("  / or K") && ClipboardTileTooltip.legendText(drawerKeys, asker: nil).contains("Search ← / or K")
+        check(browser.search.findKey?.shown == "/ or K" && browser.search.shortcutTips.map(\.key.shown) == ["/ or K"]
+              && browser.search.placeholderHint.plain == "Search clipboard and image text" && ClipboardTileTooltip.legendText(drawerKeys, asker: nil).contains("Search ← / or K")
               && !browser.canvas.tiles.isEmpty && browser.canvas.tiles.allSatisfy { $0.accessibilityHelp() == ClipboardTileTooltip.legendText(drawerKeys, asker: nil, spoken: true) },
-              "a key added to the drawer's keymap is named in its search, its card info and its cards' help")
+              "a key added to the drawer's keymap is named in its search's tip, its card info and its cards' help")
         for tab in ClipboardBrowserTab.allCases.reversed() {
             panel.makeFirstResponder(browser.canvas)
             panel.sendEvent(event(tab.numberKey, tab.keyCodes.row, in: panel))
@@ -256,7 +266,6 @@ extension TabNavigationTests {
         check(onDrawerCards == [.anywhere, .outsideText, .cards], "and from its cards, every reach (\(onDrawerCards))")
         drawer.hide(animated: false)
 
-        // The window, given its keymap with one key added: ⌘Y, a second key for Open in Preview.
         let windowKeys = ClipboardKeymap(bindings: ClipboardKeymap.window.bindings
             + [ClipboardKeyBinding(.character("y"), .exactly([.command]), .open, .anywhere, "⌘Y", spoken: "Command-Y")] + reachKeys)
         let windowPanel = KeymapTestPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 470), styleMask: [], backing: .buffered, defer: true)
@@ -286,15 +295,11 @@ extension TabNavigationTests {
 }
 
 extension TabNavigationTests {
-    /// On a layout without Latin letters (Russian, Greek, Hebrew), each letter chord in both
-    /// containers' keymaps is the key in its letter's place, as the drawer's F always was; a Latin
-    /// layout still goes by the letter it types, so Dvorak's ⌘C is the key that types c.
     static func testNonLatinLayouts() {
         func press(_ typed: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
                              characters: typed, charactersIgnoringModifiers: typed, isARepeat: false, keyCode: code)!
         }
-        // What each layout types at A's, C's, F's and O's places.
         let layouts: [(name: String, a: String, c: String, f: String, o: String)] = [
             ("Russian", "ф", "с", "а", "щ"), ("Greek", "α", "ψ", "φ", "ο"), ("Hebrew", "ש", "ב", "כ", "ם")
         ]
@@ -308,11 +313,9 @@ extension TabNavigationTests {
             check(drawer.action(for: press(layout.a, 0, [.option, .command])) == .ask, "\(layout.name): the drawer's ⌥⌘A")
             check(drawer.action(for: press("/", 44, [])) == .find && drawer.action(for: press(layout.f, 3, .command)) == .find, "\(layout.name): the drawer's / and ⌘F")
         }
-        // Dvorak types j at C's place and c at I's: the letter typed decides.
         check(ClipboardKeymap.window.action(for: press("j", 8, .command)) == nil && ClipboardKeymap.window.action(for: press("c", 34, .command)) == .pickUp,
               "on a Latin layout the letter typed decides, wherever its key is")
 
-        // Through the window itself, as the keyboard delivers them.
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
         defer { store.stop(); board.releaseGlobally() }

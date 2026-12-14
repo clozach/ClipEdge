@@ -72,8 +72,6 @@ final class EdgeController {
     }
 }
 
-/// Finite grace measured from the first outside sample. Its deadline follows
-/// the current distance; moving back buys time but cannot retain it forever.
 struct ClipboardDrawerExitPolicy {
     private enum State {
         case idle

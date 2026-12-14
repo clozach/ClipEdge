@@ -1,8 +1,6 @@
 import Foundation
 import Security
 
-/// The updater against real app bundles, real signatures, real archives and a real install transaction.
-/// Everything lives in a temporary folder; the Trash here is a folder inside it.
 @main enum UpdateFileTests {
     static var assertions = 0
     static let fm = FileManager.default
@@ -26,7 +24,6 @@ import Security
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
-    /// A small real bundle. This test binary stands in for ClipEdge's executable.
     @discardableResult
     static func makeApp(_ url: URL, version: String, identifier: String = "local.codex.ClipEdge", sign identity: String? = nil) throws -> URL {
         try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
@@ -43,7 +40,6 @@ import Security
         return url
     }
 
-    /// A code-signing certificate on this Mac, if there is one. Certificate checks are skipped without it.
     static func certificate() -> String? {
         if let chosen = ProcessInfo.processInfo.environment["CLIPEDGE_SIGN_IDENTITY"], !chosen.isEmpty, chosen != "-" { return chosen }
         let listing = run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"]).output
@@ -71,7 +67,6 @@ import Security
         print("Update file tests passed: \(assertions) assertions")
     }
 
-    /// Copies built without a certificate: macOS knows each only by its exact bytes.
     static func localSignatures(_ root: URL) throws {
         let first = try makeApp(root.appendingPathComponent("a/ClipEdge.app"), version: "2.1", sign: "-")
         check(UpdateVerifier.isAdHoc(appAt: first), "a copy signed without a certificate is recognised")
@@ -90,7 +85,6 @@ import Security
         check(UpdateVerifier.version(ofAppAt: rebuilt) == AppVersion("2.2") && UpdateVerifier.version(ofAppAt: root) == nil, "version is read from the bundle")
     }
 
-    /// Copies signed with one certificate: a later build matches an earlier one, so approvals carry over.
     static func certificateSignatures(_ root: URL) throws {
         guard let identity = certificate() else {
             print("Skipped: no code-signing certificate on this Mac, so same-signer checks did not run.")

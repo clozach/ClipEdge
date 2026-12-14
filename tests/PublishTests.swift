@@ -8,10 +8,8 @@ import AppKit
     var failures: [String] = []
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var onExecute: (([String]) -> Void)?
-    /// Progress lines the fake helper reports for a command before replying.
     var progress: [String: [PublishProgressEvent]] = [:]
     var sinks: [String: PublishProgressSink] = [:]
-    /// Commands that wait for `release()`, so a test can watch them run.
     var held: Set<String> = []
     var gate: CheckedContinuation<Void, Never>?
     func release() { let gate = self.gate; self.gate = nil; gate?.resume() }
@@ -28,7 +26,7 @@ import AppKit
                 guard !self.replies.isEmpty else { throw PublishFailure.message("Offline") }
                 return try JSONSerialization.data(withJSONObject: self.replies.removeFirst())
             }, review: { candidate, _ in self.reviews.append(candidate); return self.approved },
-            reportFailure: { self.failures.append($0.localizedDescription) }, now: { self.now }))
+            reportFailure: { self.failures.append($0.localizedDescription) }, now: { self.now }, reinstallGrace: 0))
     }
 }
 
@@ -50,7 +48,6 @@ import AppKit
     static func decode(_ json: [String: Any]) throws -> PublishReply {
         try PublishReply.decode(JSONSerialization.data(withJSONObject: json), runningFingerprint: fingerprint)
     }
-    /// The message a refused reply shows, nil when it decodes.
     static func refusal(_ json: [String: Any]) -> String? {
         do { _ = try decode(json); return nil } catch { return (error as? PublishFailure)?.errorDescription }
     }
@@ -59,6 +56,7 @@ import AppKit
         boundary()
         wording()
         await comparisons()
+        await rebuilding()
         await consent()
         await publication()
         await failures()
@@ -82,7 +80,6 @@ import AppKit
         unsafe = ready; unsafe["archiveSHA256"] = "short"
         check((try? decode(unsafe)) == nil, "prepared archive requires a full digest")
         check((try? PublishReply.decode(Data("html".utf8), runningFingerprint: fingerprint)) == nil, "invalid JSON is refused")
-        // 2026-10-13: 19,562 characters of notes were refused as "missing a valid changes" after a full preparation.
         var notes = ready; notes["changes"] = String(repeating: "Detailed note. ", count: 1_304)
         if case .ready(let candidate)? = try? decode(notes) { check(candidate.changes == notes["changes"] as? String, "long release notes arrive whole") }
         else { check(false, "release notes as long as the 2026-10-13 ones are accepted") }
@@ -93,6 +90,18 @@ import AppKit
         check(refusal(notes) == "The release helper's response has no release notes.", "a missing field is named in words")
         var noVersion = equal; noVersion.removeValue(forKey: "latestVersion")
         check(refusal(noVersion) == "The release helper's response has no latest version number.", "every field has a name in words")
+        func next(_ value: Any?) -> String?? {
+            var reply = different; reply["nextVersion"] = value
+            guard case .status(.different(let difference))? = try? decode(reply) else { return .none }
+            return .some(difference.nextVersion)
+        }
+        check(next("2.3.5") == .some("2.3.5"), "a status reply names the version Publish will make")
+        check(next(nil) == .some(nil), "an older helper without the next version still decodes")
+        check(next(PublishDifference.longestVersion) == .some(PublishDifference.longestVersion) && next("2.3") == .some("2.3"),
+              "the widest-width fixture is itself the longest version the title shows")
+        for malformed: Any in ["2.3.5; rm", "v2.3.5", "2", "2.3.100", "100.0.0", "2.3.5.1", "", 235, true] {
+            check(next(malformed) == .some(nil), "a malformed next version (\(malformed)) is ignored, not shown")
+        }
         let info: [String: Any] = ["ClipEdgePublisherEnabled": true, "ClipEdgeContentFingerprint": fingerprint,
             "ClipEdgePublisherTool": "/Users/al/amaanah/projects/clipedge/src/tools/publisher.sh"]
         check(PublishCapability.resolve(info: info, fileExists: { _ in true }) != nil, "explicit local maintainer capability is accepted")
@@ -107,7 +116,11 @@ import AppKit
     static func wording() {
         let difference = PublishDifference(latestVersion: "2.3", detail: "This copy differs from release 2.3.")
         check(PublishState.different(difference).presentation.emphasis == .bright, "difference gets bright action")
-        check(PublishState.different(difference).presentation.title == "Publish… ⇧⌘P", "publish action announces its local key")
+        check(PublishState.different(difference).presentation.title == "Publish… ⇧⌘P", "without a next version, publish keeps its plain title")
+        var versioned = difference; versioned.nextVersion = "2.3.5"
+        check(PublishState.different(versioned).presentation.title == "Publish 2.3.5… ⇧⌘P", "publish names the version it will make and its local key")
+        let others: [PublishState] = [.preparing(versioned), .failed("x", versioned), .unknown("x")]
+        check(others.allSatisfy { !$0.presentation.title.contains("2.3.5") }, "only the publish state carries the version")
         check(PublishState.different(difference).presentation.help.contains("cannot confirm"), "difference does not claim to know Mom's version")
         check(PublishState.unknown("Offline").presentation.isVisible, "offline cannot look synchronized")
         check(PublishState.unknown("Offline").presentation.emphasis == .neutral, "unknown is visibly different from publishable")
@@ -115,6 +128,34 @@ import AppKit
         check(!PublishState.current(version: "2.3").presentation.isVisible, "verified match hides control")
         check(!PublishState.hidden.presentation.isVisible, "public control is hidden")
         check(!PublishState.preparing(difference).presentation.isEnabled, "preparation cannot start twice")
+    }
+
+    @MainActor static func rebuilding() async {
+        let stale: [String: Any] = ["kind": "rebuildRequired", "message": "Source moved on.", "canRebuild": true]
+        let fake = FakePublisher(); let controller = fake.controller()
+        fake.replies = [stale]
+        _ = await controller.check()
+        check(controller.state == .rebuildable("Source moved on.") && controller.presentation.title == "Rebuild ⇧⌘P"
+              && controller.presentation.isEnabled, "a product that can rebuild offers to rebuild rather than repeating its error")
+        fake.held = ["rebuild"]
+        fake.replies = [["kind": "reinstalling", "fingerprint": fingerprint], stale]
+        let pressed = Task { await controller.act() }
+        while fake.gate == nil { await Task.yield() }
+        check(controller.state == .rebuilding && controller.presentation.title == "Rebuilding…" && !controller.presentation.isEnabled,
+              "the rebuild shows its progress and cannot start twice")
+        fake.release(); await pressed.value
+        check(fake.calls.map { $0[0] } == ["status", "rebuild", "status"] && fake.failures.isEmpty,
+              "a copy still running after the reinstall grace checks its status again")
+        check(controller.state == .rebuildable("Source moved on."), "the rebuild can be tried again when the copy was not replaced")
+        fake.held = []
+        fake.replies = [["kind": "error", "message": "The rebuilt ClipEdge does not match its source.", "logPath": "/tmp/src/.build/publisher/rebuild.log"]]
+        await controller.act()
+        check(controller.state == .rebuildable("Source moved on.") && fake.failures == ["The rebuilt ClipEdge does not match its source."],
+              "a failed rebuild reports once and leaves the rebuild offer in place")
+        let plain = FakePublisher(); let unable = plain.controller()
+        plain.replies = [["kind": "rebuildRequired", "message": "Rebuild ClipEdge."]]
+        _ = await unable.check()
+        check(unable.state == .rebuildRequired("Rebuild ClipEdge."), "a product with no rebuild steps keeps the plain notice")
     }
 
     @MainActor static func comparisons() async {
@@ -197,7 +238,6 @@ import AppKit
         let invalid = stale.controller(); _ = await invalid.check(); await invalid.act()
         await invalid.act(); stale.approved = false; await invalid.act()
         check(stale.calls.map { $0[0] } == ["status", "prepare", "publish", "status", "prepare"], "definitely invalid candidate is discarded so the user can prepare a new one")
-        // Publication always carries its log; recovery, not the log, decides whether the candidate survives.
         let unreconciled = "Public main has changes that are not in this candidate: 4e984f8 Load previews off the main thread. Apply them to the ClipEdge source in the vault, rebuild, and prepare again."
         let refusing = FakePublisher(); refusing.approved = true
         refusing.replies = [different, ready, ["kind": "error", "message": unreconciled, "recovery": "prepare",

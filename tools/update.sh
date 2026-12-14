@@ -1,14 +1,13 @@
 #!/bin/bash
-# One command for a clean standalone checkout; no Homebrew/just/Node required.
 set -euo pipefail
 main() {
-# Parse the full transaction before git pull can replace this script on disk.
 cd -P "$(dirname "$0")/.."
+release_kit_sources=()
+if [[ -f tools/release-kit-sources.sh ]]; then source tools/release-kit-sources.sh; fi
 if [[ $(uname -s) != Darwin ]] || ! xcrun --find swiftc >/dev/null 2>&1; then
     echo 'macOS Command Line Tools are required. Run xcode-select --install, finish the Apple installer, then retry.' >&2
     exit 1
 fi
-# A vault subdirectory is not a standalone checkout. Avoid pulling unrelated work.
 if [[ $(git rev-parse --show-toplevel) != "$PWD" ]]; then
     echo 'Run update.sh from the standalone ClipEdge repository. In a vault checkout use tools/build.sh then tools/install.sh.' >&2
     exit 1
@@ -19,7 +18,7 @@ if [[ -n $(git status --porcelain) ]]; then
 fi
 git rev-parse --abbrev-ref '@{upstream}' >/dev/null
 mkdir -p .build
-xcrun swiftc InstallSupport.swift tools/Installer.swift -o .build/installer -framework AppKit
+xcrun swiftc ${release_kit_sources[@]+"${release_kit_sources[@]}"} InstallSupport.swift tools/Installer.swift -o .build/installer -framework AppKit
 receipt="$PWD/.build/update-$(date +%Y%m%d-%H%M%S)-$$.json"
 rollback() {
     local result=$?
@@ -34,10 +33,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 .build/installer prepare "$receipt"
 git pull --ff-only
-# Run the freshly pulled build script. Keep the transaction's installer unchanged.
 tools/build.sh
 .build/installer finish "$receipt" "$PWD/.build/ClipEdge.app"
-# Installation is now complete; an open failure is not an install rollback.
 trap - EXIT
 printf 'Undo: .build/installer restore "%s"\n' "$receipt"
 open "$HOME/Applications/ClipEdge.app"

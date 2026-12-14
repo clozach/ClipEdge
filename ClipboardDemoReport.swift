@@ -1,10 +1,6 @@
 import AppKit
 
-/// What the fixture's --demo-report says about who holds the keyboard and where a real click can
-/// land, for tools/sibling-keyboard-check.sh. Fixture-only: the normal app never builds any of it,
-/// and nothing here changes a window. Frames are AppKit global points (NSStringFromRect).
 enum ClipboardDemoReport {
-    /// The drawer and the update question are both titled "ClipEdge", so a title alone cannot say which holds the keyboard.
     static func role(of window: NSWindow?) -> String {
         guard let window else { return "none" }
         if window is UpdateConsentPanel { return "consent" }
@@ -19,7 +15,6 @@ enum ClipboardDemoReport {
     }
 
     static func keyboard(_ app: NSApplication) -> [String: Any] {
-        // Asked of each window rather than app.keyWindow, which can lag for a nonactivating panel.
         let key = app.windows.first { $0.isKeyWindow }
         return ["pid": Int(ProcessInfo.processInfo.processIdentifier),
                 "frontmostPID": Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1),
@@ -42,7 +37,6 @@ enum ClipboardDemoReport {
         if let editor = browser.search.currentEditor(), responder === editor { holder = "search" }
         else if responder === browser.canvas { holder = "canvas" }
         else { holder = responder.map { String(describing: type(of: $0)) } ?? "none" }
-        // Where the drawer opens, known while it is still collapsed (aligned as applyDockLayout aligns it).
         let visible = drawer.preferredScreen().visibleFrame
         let open = ClipboardTabGeometry.layout(placement: drawer.tabPlacement, in: visible)
         func aligned(_ r: NSRect) -> NSRect { NSRect(x: floor(r.minX), y: floor(r.minY), width: floor(r.width), height: floor(r.height)) }
@@ -66,8 +60,6 @@ enum ClipboardDemoReport {
                 "sendToFrame": drawer.sendToPopover.isVisible ? NSStringFromRect(drawer.sendToPopover.frame) : "none"]
     }
 
-    /// Each surface ClipEdge paints itself: the appearance it has and how light its ground is
-    /// (sRGB luminance; -1 while it is not built or has no ground), so a check needs no pixels.
     static func surfaces(history: ClipboardHistoryView, sendTo: ClipboardSendToView, in app: NSApplication) -> [String: Any] {
         let content = app.windows.filter(\.isVisible).compactMap(\.contentView)
         let views: [(String, NSView?)] = [("history", history), ("sendTo", sendTo), ("quickLook", content.first { $0 is ClipboardCarouselView }),
@@ -81,7 +73,6 @@ enum ClipboardDemoReport {
         return report
     }
 
-    /// The first-launch question's window and the spots a real click can use. The icon makes the panel key without answering.
     static func consent(_ app: NSApplication) -> [String: Any] {
         guard let panel = app.windows.first(where: { $0 is UpdateConsentPanel && $0.isVisible }) else {
             return ["consentVisible": false, "consentKey": false, "consentID": -1, "consentFrame": "none",
@@ -106,8 +97,6 @@ enum ClipboardDemoReport {
     }
 }
 
-/// Every keyboard and activation change in the fixture, timed on the system uptime clock that the
-/// paste-check app also uses, so a change shorter than the report timer is not missed.
 final class DemoKeyTimeline {
     private(set) var events: [[String: Any]] = []
     private var observers: [NSObjectProtocol] = []
@@ -129,12 +118,6 @@ final class DemoKeyTimeline {
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 }
 
-/// The first-launch update question for real-input checks (--demo-update-question). It runs the real
-/// decision: UpdateController.start() finds availability .available and preference .unasked, so
-/// UpdateMenu.ask() presents the real UpdateConsentPanel. State lives in a temporary folder removed
-/// at exit, and every network, install and quit hook refuses or does nothing, so an answer never
-/// reaches ~/Library/Application Support/ClipEdge/Updates. Choosing "automatic" makes tick() start a
-/// check, which fails at once without contacting the network.
 @MainActor
 final class DemoUpdateQuestion {
     nonisolated let support: URL
@@ -164,9 +147,7 @@ final class DemoUpdateQuestion {
         menu = UpdateMenu(controller: controller)
     }
 
-    /// What the app does at launch; with nothing saved, it asks.
     func ask() { controller.start(repeating: false) }
-    /// unasked, automatic or manual.
     var choice: String { controller.preference.rawValue }
     nonisolated func discard() { try? FileManager.default.removeItem(at: support) }
 }

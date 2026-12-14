@@ -6,11 +6,9 @@ enum ClipboardDockEdge: String, Codable, CaseIterable {
 
 struct ClipboardTabPlacement: Codable, Equatable {
     var edge: ClipboardDockEdge = .right
-    // Fraction of the usable edge axis, after the small end margins.
     var center: Double = 0.5
     var length: Double = 240
     var screenID: UInt32? = nil
-    /// The drawer's width as last dragged by its edge (Al, 2026-10-16); nil keeps the default.
     var bodyWidth: Double? = nil
 }
 
@@ -22,24 +20,17 @@ struct ClipboardDockLayout {
     var expandedFrame: NSRect { expandedTabFrame.union(bodyFrame) }
 }
 
-/// Pure geometry shared by the resting tab, drag preview, and expanded panel.
-/// All coordinates are global AppKit coordinates, with Y increasing upward.
 enum ClipboardTabGeometry {
     static let tabDepth: CGFloat = 28
     static let minimumLength: CGFloat = 28
     static let defaultLength: CGFloat = 240
     static let endMargin: CGFloat = 8
     static let bodyOverlap: CGFloat = 8
-    /// The drawer's width until its edge is dragged, at most this share of a side-docked screen.
     static let defaultBodyWidth: CGFloat = 390
     static let defaultSideShare: CGFloat = 0.45
-    /// The widest a dragged drawer gets, as a share of the screen.
     static let widestShare: CGFloat = 0.9
-    /// The narrowest the drawer's content lays out: its four tabs whole, their keys in caps, with
-    /// Select moved under the search (`ClipboardBrowserView`).
     static let contentMinimumWidth: CGFloat = 320
 
-    /// `minimumBodyWidth` is the narrowest the content can lay out (the browser's own need).
     static func layout(placement: ClipboardTabPlacement, in visibleFrame: NSRect,
                        minimumBodyWidth: CGFloat = contentMinimumWidth) -> ClipboardDockLayout {
         let frame = usableFrame(visibleFrame)
@@ -81,23 +72,16 @@ enum ClipboardTabGeometry {
         }
     }
 
-    /// The dragged width, or the default, kept between what the content needs and `maximum`
-    /// (the maximum wins on a screen too narrow for both).
     private static func width(_ requested: Double?, default fallback: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
         let chosen = requested.flatMap { $0.isFinite ? CGFloat($0) : nil } ?? fallback
         return max(0, min(maximum, max(min(minimum, maximum), chosen)))
     }
 
-    /// Selects the nearest permitted boundary. The bottom is intentionally not
-    /// a destination, so it cannot collide with the Dock.
     static func moved(_ placement: ClipboardTabPlacement, to point: NSPoint,
                       in visibleFrame: NSRect, wallOffset: NSPoint = .zero) -> ClipboardTabPlacement {
         let frame = usableFrame(visibleFrame)
         let rawPoint = NSPoint(x: point.x.isFinite ? point.x : frame.midX,
                               y: point.y.isFinite ? point.y : frame.midY)
-        // An open drawer's handle sits inward from its wall. Preserve that
-        // offset for motion along the same edge, but directly approaching a
-        // different boundary must always let the user dock there.
         let nearBoundary = ClipboardDockEdge.allCases.map { distance(from: rawPoint, to: $0, in: frame) }.min() ?? 0
         let pointer = nearBoundary <= 44 ? rawPoint : NSPoint(x: rawPoint.x + wallOffset.x, y: rawPoint.y + wallOffset.y)
         var result = placement
@@ -105,7 +89,6 @@ enum ClipboardTabGeometry {
         var nearestDistance = distance(from: pointer, to: nearest, in: frame)
         for edge in ClipboardDockEdge.allCases where edge != placement.edge {
             let candidateDistance = distance(from: pointer, to: edge, in: frame)
-            // Preserve the current edge at an exact corner tie to avoid jitter.
             if candidateDistance < nearestDistance {
                 nearest = edge
                 nearestDistance = candidateDistance
@@ -119,8 +102,6 @@ enum ClipboardTabGeometry {
         return resolvedPlacement(result, axis: axis, maximumLength: maximumTabLength(for: nearest, in: frame))
     }
 
-    /// `delta` is one handle's outward travel. Both ends travel that distance,
-    /// preserving the current center even when an end reaches its margin.
     static func resized(_ placement: ClipboardTabPlacement, by delta: CGFloat,
                         in visibleFrame: NSRect) -> ClipboardTabPlacement {
         let frame = usableFrame(visibleFrame)

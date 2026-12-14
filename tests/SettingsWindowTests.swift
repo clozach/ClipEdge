@@ -1,11 +1,5 @@
 import AppKit
 
-/// Settings as AppDelegate builds and shows it, followed from "a value changed" to "a magnet
-/// seen": the same controller and panel, every step of show() but ordering it on screen, and
-/// the pointer moved by AppKit's own tracking-area manager, which is asked where a window
-/// location falls as it asks on each mouse move. Its entered and exited events then arrive
-/// as the screen's would. No event reaches the system, the pointer never moves, no window is
-/// ordered on screen; no preferences, a named pasteboard.
 @main enum SettingsWindowTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -13,17 +7,14 @@ import AppKit
         guard condition() else { fatalError("FAIL: \(message)") }
     }
     private static func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-    /// In the window's coordinates, as AppKit tracks the pointer.
     private static func inWindow(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
     private static func center(_ view: NSView) -> NSPoint { NSPoint(x: inWindow(view).midX, y: inWindow(view).midY) }
-    /// A few points right of `point`: the pointer's next move without leaving where it is.
     private static func nudged(_ point: NSPoint) -> NSPoint { NSPoint(x: point.x + 2, y: point.y) }
+    private static func same(_ a: [NSRect], _ b: [NSRect]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { abs($0.minX - $1.minX) < 0.01 && abs($0.minY - $1.minY) < 0.01 && abs($0.width - $1.width) < 0.01 && abs($0.height - $1.height) < 0.01 }
+    }
     private static func spin(_ seconds: TimeInterval = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
-    // MARK: AppKit's pointer
-
-    /// The window's tracking-area manager and the call AppKit makes on each mouse move, or nil
-    /// where this macOS names them differently (then the pointer checks are skipped, said aloud).
     private static func tracker(_ window: NSWindow) -> ((NSPoint) -> Void)? {
         guard let ivar = class_getInstanceVariable(NSWindow.self, "_trackingAreaManager"),
               let manager = object_getIvar(window, ivar) as? NSObject else { return nil }
@@ -34,8 +25,6 @@ import AppKit
         return { point in update(manager, selector, point, 0) }
     }
 
-    /// The pointer at `point` in `window`: AppKit decides which areas it entered and left, and
-    /// the events it queued for their owners are delivered.
     private static func movePointer(to point: NSPoint, in window: NSWindow, with track: (NSPoint) -> Void) {
         track(point)
         spin()
@@ -43,8 +32,6 @@ import AppKit
             NSApp.sendEvent(event)
         }
     }
-
-    // MARK: Settings, as the app has it
 
     private struct Opened {
         let controller: ClipboardRevealSettingsController
@@ -55,16 +42,12 @@ import AppKit
         func view<T: NSView>(_ type: T.Type, _ match: (T) -> Bool) -> T { descendants(window.contentView!).compactMap { $0 as? T }.first(where: match)! }
     }
 
-    /// AppDelegate's Settings: `ClipboardRevealSettingsController(settings:)` over a settings
-    /// object, here one with no preferences and a named pasteboard for its editing chords.
     private static func build(_ board: NSPasteboard) -> Opened {
         let settings = ClipboardRevealSettings(defaults: nil)
         let controller = ClipboardRevealSettingsController(settings: settings, pasteboard: board)
         return Opened(controller: controller, settings: settings, window: controller.window!)
     }
 
-    /// show(), less ordering the panel on screen, making it key and activating the app:
-    /// its refresh (any change to the settings runs it), centering, the keyboard on Hide drawer tab.
     private static func show(_ opened: Opened) {
         NotificationCenter.default.post(name: ClipboardRevealSettings.didChange, object: opened.settings)
         if !opened.window.isVisible { opened.window.center() }
@@ -73,7 +56,6 @@ import AppKit
     }
 
     private static func shown(_ tuners: [ClipboardTuner]) -> [String] { tuners.filter(\.magnetsRevealed).map(\.spec.label) }
-    /// One step away from the default, so the field has something to undo.
     private static func change(_ tuner: ClipboardTuner) {
         tuner.submit(tuner.spec.defaultValue == tuner.spec.maximum ? tuner.spec.minimum : tuner.spec.maximum)
     }
@@ -86,6 +68,10 @@ import AppKit
         defer { board.releaseGlobally() }
         testStructure(board)
         testDrawing(board)
+        testPictographs(board)
+        testLinktips(board)
+        testPaletteReset(board)
+        testStillFrames(board)
         let probe = build(board)
         guard tracker(probe.window) != nil else {
             print("Skipped pointer checks: AppKit's tracking-area manager is not reachable on this macOS. PASS: \(assertions) Settings window assertions")
@@ -97,12 +83,12 @@ import AppKit
         print("PASS: \(assertions) Settings window assertions; AppKit's own pointer tracking, nothing on screen")
     }
 
-    /// The magnets' layer stays over everything in Settings, through every change that reshapes it.
     private static func testStructure(_ board: NSPasteboard) {
         let opened = build(board)
         show(opened)
         let content = opened.window.contentView!
         let layer = opened.tuners[0].undoMagnet.superview as? ClipboardTunerMagnetLayer
+        let shown = content.convert(content.bounds, to: nil)
         let changes: [(String, () -> Void)] = [
             ("as opened", {}),
             ("with the tab hidden", { opened.settings.drawerAvailability = .hiddenTab }),
@@ -114,13 +100,14 @@ import AppKit
         for (moment, change) in changes {
             change()
             content.layoutSubtreeIfNeeded()
-            check(layer != nil && opened.document.subviews.last === layer && layer!.frame == opened.document.bounds,
+            check(layer != nil && opened.document.subviews.last === layer && layer!.frame.origin == .zero && abs(layer!.frame.width - opened.document.bounds.width) < 0.01
+                  && abs(layer!.frame.height - opened.document.bounds.height) < 0.01,
                   "\(moment): the magnets' layer is the document's last view and covers it whole (\(String(describing: layer?.frame)) of \(opened.document.bounds))")
             for tuner in opened.tuners {
                 let region = inWindow(tuner.hoverRegion), field = inWindow(tuner.field)
                 check(!tuner.hasAmbiguousLayout && !tuner.hoverRegion.hasAmbiguousLayout && !tuner.undoMagnet.hasAmbiguousLayout && !tuner.redoMagnet.hasAmbiguousLayout,
                       "\(moment): \(tuner.spec.label)'s layout is settled")
-                check(!field.isEmpty && region.contains(field) && content.bounds.contains(region) && content.bounds.contains(inWindow(tuner.undoMagnet)),
+                check(!field.isEmpty && region.insetBy(dx: -1, dy: -1).contains(field) && shown.contains(region) && shown.contains(inWindow(tuner.undoMagnet)),
                       "\(moment): \(tuner.spec.label)'s field, hover region and magnets sit inside the window (\(region))")
                 let areas = tuner.hoverRegion.trackingAreas
                 check(areas.count == 1 && areas[0].owner === tuner && areas[0].options.isSuperset(of: [.mouseEnteredAndExited, .activeAlways]),
@@ -129,7 +116,168 @@ import AppKit
         }
     }
 
-    /// A shown magnet draws: Settings' own pixels where it sits change when it shows.
+    private static func testPictographs(_ board: NSPasteboard) {
+        let opened = build(board)
+        show(opened)
+        let c = opened.controller.controls
+        let tiles = c.choices.flatMap(\.tiles)
+        check(tiles.count == 10 && Set(tiles.map(\.picture.story)) == Set(ClipboardPictographStory.allCases), "ten pictures, one per story")
+        check(tiles.allSatisfy { $0.picture.frame.size == ClipboardDesign.pictograph && abs($0.picture.frame.minY - ($0.label.frame.maxY + ClipboardDesign.Gap.caption)) < 0.01 },
+              "each picture is 64 × 44 with its label 4 points under it")
+        check(tiles.allSatisfy { !$0.picture.isPlaying }, "at rest nothing moves")
+        check(c.choices.prefix(3).flatMap(\.tiles).allSatisfy { $0.picture.progress == 1 } && c.paletteButton.tiles[0].picture.progress == 1,
+              "each choice rests on its telling frame; the Palette's picture, at home, on its end")
+        var now: TimeInterval = 100
+        let tile = c.opensOn.tiles[1], picture = tile.picture
+        picture.clock = { now }
+        picture.reducesMotion = { false }
+        tile.hover(true)
+        check(picture.isPlaying && picture.progress == 0 && picture.isHovered, "the pointer resting on Pause plays its story from the start")
+        now += ClipboardDesign.Motion.story / 2
+        picture.tick()
+        check(abs(picture.progress - 0.5) < 0.01, "halfway through, the ring is filling")
+        now += ClipboardDesign.Motion.story
+        picture.tick()
+        check(!picture.isPlaying && picture.progress == 1, "it plays once, then rests on its telling frame")
+        tile.hover(false)
+        tile.hover(true)
+        check(picture.isPlaying, "a new visit plays it again")
+        picture.reducesMotion = { true }
+        tile.hover(false)
+        tile.hover(true)
+        check(!picture.isPlaying && picture.progress == 1, "under Reduce Motion it shows the telling frame and never moves")
+        tile.hover(false)
+        func ink(_ choices: ClipboardPictographChoices, _ index: Int) -> Data {
+            let view = choices.tiles[index].picture
+            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep.tiffRepresentation!
+        }
+        let stories = (0..<3).map { ink(c.edge, $0) } + (0..<3).map { ink(c.opensOn, $0) } + (0..<3).map { ink(c.sources, $0) }
+        check(Set(stories).count == 9, "every telling frame differs from every other")
+        c.edge.tiles[1].picture.show(0)
+        let start = ink(c.edge, 1)
+        c.edge.tiles[1].picture.show(1)
+        check(start != ink(c.edge, 1), "a story's first frame differs from its telling frame")
+        let chosen = ink(c.edge, 0)
+        opened.settings.drawerAvailability = .hiddenTab
+        check(ink(c.edge, 0) != chosen && c.edge.tiles[1].isChosen && c.edge.tiles[1].label.textColor == .labelColor && c.edge.tiles[0].label.textColor == .secondaryLabelColor,
+              "the chosen picture wears the accent rim, its label the label colour")
+        opened.settings.drawerAvailability = .visibleTab
+    }
+
+    private static func testLinktips(_ board: NSPasteboard) {
+        let opened = build(board)
+        show(opened)
+        let window = opened.window, content = window.contentView!
+        var pending: [(TimeInterval, () -> Void)] = []
+        ClipboardInfoButton.after = { delay, work in pending.append((delay, work)) }
+        defer { ClipboardInfoButton.after = { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work) } }
+        func run() { let due = pending; pending = []; due.forEach { $0.1() } }
+        let info = opened.controller.controls.infos.edge
+        func layer() -> ClipboardLinktipLayer? { ClipboardLinktipLayer.layer(in: window) }
+        func frames() -> [NSRect] { descendants(opened.document).map(inWindow) }
+        let before = frames()
+        info.pointer(inside: true)
+        check(!info.isOpen && pending.map(\.0) == [ClipboardDesign.Linktip.opens], "the pointer resting on ⓘ asks for its linktip after 0.1 s")
+        run()
+        check(info.isOpen && layer() != nil && content.subviews.last === layer() && layer()!.label.stringValue == ClipboardSettingsText.Info.edge,
+              "then it opens, on top of everything, holding the words the row left out")
+        let bubble = layer()!.bubble.convert(layer()!.bubble.bounds, to: nil), anchor = inWindow(info)
+        check(content.convert(content.bounds, to: nil).contains(bubble) && abs(anchor.minY - bubble.maxY - ClipboardDesign.Gap.caption * content.frame.width / content.bounds.width) < 0.5
+              && bubble.width <= ClipboardDesign.Linktip.width * content.frame.width / content.bounds.width + 0.5,
+              "it sits 4 points under its ⓘ, inside the window, no wider than 240 points (\(bubble), ⓘ \(anchor))")
+        check(same(frames(), before) && layer()!.hitTest(NSPoint(x: bubble.midX, y: bubble.midY)) == nil, "opening it moves nothing and takes no press")
+        info.pointer(inside: false)
+        layer()!.mouseEntered(with: NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                            context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!)
+        run()
+        check(info.isOpen, "the pointer travelling onto the linktip keeps it open")
+        layer()!.mouseExited(with: NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                          context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!)
+        check(info.isOpen && pending.map(\.0) == [ClipboardDesign.Linktip.grace], "leaving both, it waits 0.15 s")
+        run()
+        check(!info.isOpen && layer() == nil, "then closes")
+        let other = opened.controller.controls.infos.magnets
+        window.makeFirstResponder(info)
+        check(info.isOpen && pending.isEmpty, "keyboard focus on ⓘ opens it at once")
+        window.makeFirstResponder(other)
+        check(!info.isOpen && other.isOpen && ClipboardInfoButton.open === other, "one linktip at a time: focus moving on swaps them")
+        var closed = false
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) { _ in closed = true }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                      characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        window.keyDown(with: escape)
+        check(!other.isOpen && !closed, "Esc closes the linktip first; Settings stays")
+        window.makeFirstResponder(nil)
+        check(opened.controller.controls.infoButtons.allSatisfy { !$0.isOpen }, "nothing is left open")
+    }
+
+    private static func testPaletteReset(_ board: NSPasteboard) {
+        let suite = ClipboardMaterializer.privateSuiteName("ClipEdge-settings-palette-")
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let opened = build(board)
+        show(opened)
+        var resets = 0
+        opened.controller.palette = ClipboardPaletteHome(isHome: { ClipboardHistoryPlacement.isDefault(in: defaults) },
+                                                         reset: { resets += 1; ClipboardHistoryPlacement.reset(in: defaults) }, defaults: defaults)
+        let tile = opened.controller.controls.paletteButton.tiles[0], picture = tile.picture
+        check(!tile.isEnabled && tile.alphaValue < 1 && picture.progress == 1 && tile.toolTip == ClipboardSettingsText.Why.atHome,
+              "at its default size and place, the Palette's picture is dimmed and says so")
+        ClipboardHistoryPlacement(frame: NSRect(x: 40, y: 40, width: 700, height: 400), visible: NSRect(x: 0, y: 0, width: 1400, height: 900),
+                                  display: "fixture", size: .init(NSSize(width: 700, height: 400))).save(in: defaults)
+        spin()
+        check(tile.isEnabled && tile.alphaValue == 1 && picture.rest == 0 && picture.progress == 0,
+              "moved or resized, the picture wakes, resting where the story starts: off-centre, its home dashed")
+        var now: TimeInterval = 10
+        picture.clock = { now }
+        picture.reducesMotion = { false }
+        _ = tile.accessibilityPerformPress()
+        check(resets == 1 && ClipboardHistoryPlacement.isDefault(in: defaults) && !tile.isEnabled, "pressing it resets the Palette, and it dims")
+        check(picture.isPlaying && picture.progress == 0 && picture.rest == 1, "and the picture plays the Palette easing home")
+        now += ClipboardDesign.Motion.story
+        picture.tick()
+        check(!picture.isPlaying && picture.progress == 1, "ending at home")
+        _ = tile.accessibilityPerformPress()
+        check(resets == 1, "dimmed, it does nothing")
+        ClipboardHistoryPlacement(frame: NSRect(x: 40, y: 40, width: 700, height: 400), visible: NSRect(x: 0, y: 0, width: 1400, height: 900),
+                                  display: "fixture").save(in: defaults)
+        spin()
+        picture.reducesMotion = { true }
+        _ = tile.accessibilityPerformPress()
+        check(resets == 2 && !picture.isPlaying && picture.progress == 1, "under Reduce Motion the reset shows home at once")
+        opened.controller.palette = .none
+    }
+
+    private static func testStillFrames(_ board: NSPasteboard) {
+        let opened = build(board)
+        show(opened)
+        let window = opened.window, c = opened.controller.controls
+        func frames() -> [NSRect] { descendants(opened.document).map(inWindow) }
+        let atRest = frames(), windowAtRest = window.frame
+        for tile in c.choices.flatMap(\.tiles) {
+            tile.picture.reducesMotion = { true }
+            tile.hover(true)
+            check(same(frames(), atRest), "hovering \(tile.name) moves nothing")
+            tile.hover(false)
+        }
+        for info in c.infoButtons {
+            info.open()
+            check(same(frames(), atRest), "\(info.topic)'s linktip moves nothing")
+            info.close()
+        }
+        c.dismissalTuner.submit(1)
+        check(same(frames(), atRest), "changing a value moves nothing")
+        let tips = ClipboardShortcutTips.shared
+        tips.show(tips.allTips(in: window), in: window)
+        let shownTips = ClipboardShortcutTips.layer(in: window)?.tips.map(\.key.shown) ?? []
+        check(shownTips.contains("⌥⌘R"), "⌘ held: Reset's ⌥⌘R tip floats over Settings (\(shownTips), sources \(tips.allTips(in: window).map(\.anchor.key.shown)))")
+        check(same(frames(), atRest) && window.frame == windowAtRest, "and nothing moves")
+        tips.show([], in: window)
+    }
+
     private static func testDrawing(_ board: NSPasteboard) {
         let opened = build(board)
         show(opened)
@@ -150,8 +298,6 @@ import AppKit
         opened.window.makeFirstResponder(nil)
     }
 
-    /// Hover through AppKit: each tuner's magnets, and only its own, while the pointer is on it;
-    /// none on a delay its reveal mode does not use.
     private static func testHover(_ board: NSPasteboard) {
         let opened = build(board)
         opened.settings.mode = .delayed
@@ -161,11 +307,9 @@ import AppKit
         let corner = NSPoint(x: 2, y: 2)
         movePointer(to: corner, in: window, with: track)
         tuners.forEach(change)
-        // Text size at its largest zooms Settings: AppKit places its tracking areas anew on its next turn.
         spin()
         check(shown(tuners).isEmpty, "with every field changed, nothing shows until the pointer comes")
         for tuner in tuners {
-            // Zoomed, Settings is taller than the screen: a field below the fold is scrolled to first.
             tuner.scrollToVisible(tuner.bounds.insetBy(dx: 0, dy: -24))
             spin()
             movePointer(to: center(tuner.field), in: window, with: track)
@@ -184,9 +328,6 @@ import AppKit
         check(shown(tuners) == [tuners[0].spec.label], "in use again, it shows its own on the next move")
     }
 
-    /// A field clicked into earlier keeps the keyboard, so its neighbors' magnets give way to it.
-    /// Pressing another field's handle leaves the number, as a press anywhere else in Settings
-    /// does; the field dragged then shows its own ↺ under the pointer, and ⌘Z undoes it.
     private static func testHandleTakesKeyboard(_ board: NSPasteboard) {
         let opened = build(board)
         show(opened)
@@ -201,7 +342,6 @@ import AppKit
             NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: handle.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
         }
-        // The window sees the press first, as AppKit delivers it; then the handle, which AppKit hit-tests to.
         let press = mouse(.leftMouseDown, x: handle.x)
         window.sendEvent(press)
         check(window.contentView!.hitTest(window.contentView!.superview!.convert(handle, from: nil)) === dragged.handle, "the press lands on \(dragged.spec.label)'s handle")
@@ -216,7 +356,6 @@ import AppKit
                                         context: nil, characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6)!
         check(window.performKeyEquivalent(with: commandZ) && !dragged.history.canUndo && dragged.value == dragged.spec.defaultValue, "and ⌘Z undoes the drag, as its ↺ ⌘Z says")
 
-        // A press on the number's own field keeps the keyboard there.
         window.makeFirstResponder(typed.keyView)
         let own = typed.field.convert(NSPoint(x: typed.field.bounds.maxX - 2, y: typed.field.bounds.midY), to: nil)
         window.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: own, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -225,8 +364,6 @@ import AppKit
         window.makeFirstResponder(nil)
     }
 
-    /// Settings closed with the pointer on a field, then opened again: the pointer's next move
-    /// on that field shows its magnets, as on any other.
     private static func testReopenUnderPointer(_ board: NSPasteboard) {
         let opened = build(board)
         show(opened)

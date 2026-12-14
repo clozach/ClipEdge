@@ -1,6 +1,5 @@
 import AppKit
 
-/// The drawer's Send to list, in its own panel beside the selected tile.
 final class ClipboardSendToPopover {
     let view = ClipboardSendToView(frame: .zero)
     var onClose: (() -> Void)? {
@@ -12,12 +11,12 @@ final class ClipboardSendToPopover {
     var isVisible: Bool { host.isVisible }
     var textScale: () -> CGFloat { get { host.textScale } set { host.textScale = newValue } }
     var frame: NSRect { host.frame }
+    var window: NSWindow { host.window }
 
     init(panel suppliedPanel: NSPanel? = nil) {
         host = ClipboardDrawerSidePanel(title: "ClipEdge Send To", content: view, panel: suppliedPanel)
     }
 
-    /// `place` receives the list's wanted size and returns its on-screen frame.
     func show(_ targets: [ClipboardSendTarget], place: (NSSize) -> NSRect) {
         view.show(targets)
         host.show(at: place(host.scaled(NSSize(width: Self.width, height: view.fittingHeight(limit: 380)))), keyboardOn: view)

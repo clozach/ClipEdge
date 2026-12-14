@@ -1,8 +1,5 @@
 import AppKit
 
-/// The Send to list: apps that can open the item, then running apps to paste
-/// into. One keyboard stop; ← or Esc goes back. In the window it has no
-/// surface of its own; the drawer's panel gives it a card.
 final class ClipboardSendToView: ClipboardSurfaceView {
     var onSend: ((ClipboardSendTarget) -> Void)?
     var onBack: (() -> Void)?
@@ -54,7 +51,6 @@ final class ClipboardSendToView: ClipboardSurfaceView {
         select(0)
     }
 
-    /// The whole list when it fits; otherwise it scrolls inside this height.
     func fittingHeight(limit: CGFloat) -> CGFloat { min(limit, Self.top + contentHeight + 10) }
     private var contentHeight: CGFloat {
         rows.reduce(0) { total, row in
@@ -71,7 +67,6 @@ final class ClipboardSendToView: ClipboardSurfaceView {
         list.needsDisplay = true
     }
 
-    /// The arrows stop at the ends; the window's shortcut goes round them.
     func move(_ delta: Int, ends: ClipboardListEnds = .stop) {
         guard !targets.isEmpty else { return }
         select(ends.index(selectedIndex + delta, count: targets.count))
@@ -87,6 +82,7 @@ final class ClipboardSendToView: ClipboardSurfaceView {
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.chordModifiers
+        guard !modifiers.contains(.command) else { return super.keyDown(with: event) }
         switch event.keyCode {
         case 53, 123: onBack?()
         case 125: move(1)
@@ -100,7 +96,6 @@ final class ClipboardSendToView: ClipboardSurfaceView {
         }
     }
 
-    /// Typing a name jumps to the first app that starts with it.
     private func typeAhead(_ characters: String) {
         let now = ProcessInfo.processInfo.systemUptime
         typed = now - typedAt < 0.9 ? typed + characters : characters
@@ -157,7 +152,6 @@ final class ClipboardSendToView: ClipboardSurfaceView {
     }
 }
 
-/// The scrolling rows; selection and actions belong to the owning view.
 private final class ClipboardSendToList: NSView {
     weak var owner: ClipboardSendToView?
     private var tracking: NSTrackingArea?

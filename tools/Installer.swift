@@ -39,7 +39,6 @@ import AppKit
             case "prepare":
                 let target = args.count > 3 ? URL(fileURLWithPath: args[3]) : home.appendingPathComponent("Applications/ClipEdge.app")
                 let standard = [home.appendingPathComponent("Applications/ClipEdge.app"), URL(fileURLWithPath: "/Applications/ClipEdge.app")]
-                // Reject wrong-identity bundles before asking any app to quit.
                 for app in standard + [target] where FileManager.default.fileExists(atPath: app.path) { try validateApp(app) }
                 let running = try quit()
                 try prepareInstall(target: target, candidates: standard + running, receiptURL: receipt, trash: trash)

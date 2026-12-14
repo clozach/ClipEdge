@@ -1,22 +1,12 @@
 import AppKit
 
-/// Made-up copies shaped like those a web page leaves on the clipboard: Figma
-/// layers, HTML-only text, rich text without plain text, a page's address;
-/// and app data, an app's own format with or without a picture.
-/// Every key, name and word is invented; the demo (--demo-web-copies) and the
-/// tests share them. Never put a real clipboard capture here.
 enum ClipboardWebCopies {
     typealias Values = [(type: NSPasteboard.PasteboardType, data: Data)]
 
     static let fileKey = "CLIPEDGEFIXTURE0000001"
     static let fileName = "ClipEdge Fixture Board"
-    /// Chromium's private note of the frame a copy came from; ClipEdge keeps it and never shows it.
     static let frameToken = NSPasteboard.PasteboardType("org.chromium.internal.source-rfh-token")
 
-    /// Figma layers as Chrome puts them on the clipboard: HTML holding the copy's
-    /// description and a stand-in buffer, the page's address, and the frame token.
-    /// The address names a different layer and carries a share token and a
-    /// viewport, as a real tab's address does; none of that reaches the link.
     static func figma(editorType: String = "design", route: String = "design", nodes: String = "1:2|31|0|0", dataType: String = "scene",
                       slug: String = "ClipEdge-Fixture-Board", source: Bool = true, text: String? = nil, figmeta: String? = nil) -> Values {
         let description = #"{"fileKey":"\#(fileKey)","pasteID":271828,"dataType":"\#(dataType)","editorType":"\#(editorType)","environment":"www.figma.com","selectedNodeData":"\#(nodes)","imageHashes":{}}"#
@@ -38,7 +28,6 @@ enum ClipboardWebCopies {
         return sorted(values)
     }
     static func rtf(_ text: String) -> Values { [(.rtf, Data("{\\rtf1\\ansi \(text)}".utf8))] }
-    /// Text copied from a chat page, with the page's address beside it.
     static let chatReply: Values = sorted([(.string, Data("ClipEdge fixture reply from a chat page".utf8)),
                                            (.html, Data("<p>ClipEdge fixture reply from a chat page</p>".utf8)),
                                            (ClipboardFlavors.sourceURL, Data("https://claude.ai/chat/clipedge-fixture".utf8)),
@@ -46,26 +35,17 @@ enum ClipboardWebCopies {
 
     static let plainHTML = "<p>ClipEdge <b>fixture</b> &amp; HTML-only copy</p><script>ignored()</script><style>.x{}</style>"
 
-    // MARK: App data
-
-    /// A made-up app's own format, shaped like Sketch's; its bytes mean nothing.
     static let sketchLike = NSPasteboard.PasteboardType("com.clipedge.fixture.sketchlike")
-    /// Apple's own iWork type name beside a TIFF, as Keynote and Pages copy.
     static let iWorkLike = NSPasteboard.PasteboardType("com.apple.iWork.pasteboard")
     private static let appBytes = Data("clipedge-fixture-app-data".utf8) + Data(repeating: 0x5A, count: 40)
-    /// One app format and nothing else: app data with no picture.
     static let appDataOnly: Values = [(sketchLike, appBytes)]
-    /// The same, with a PNG beside it: a picture that is also app data.
     static let appDataWithPicture: Values = sorted([(sketchLike, appBytes), (.png, picture.png)])
-    /// An iWork-style copy with a TIFF, as Keynote leaves one.
     static let iWorkWithPicture: Values = sorted([(iWorkLike, appBytes), (.tiff, picture.tiff)])
-    /// Only what a browser and the pasteboard add: nothing to read and no app's own format.
     static let bookkeepingOnly: Values = sorted([
         (NSPasteboard.PasteboardType("com.apple.WebKit.custom-pasteboard-data"), Data([0])),
         (NSPasteboard.PasteboardType("com.apple.linkpresentation.metadata"), Data([0])),
         (ClipboardFlavors.sourceURL, Data("https://example.com/fixture-page".utf8)), (frameToken, Data(repeating: 9, count: 24))
     ])
-    /// A small amber picture with a dark bar, as PNG and TIFF, drawn without a window.
     static let picture: (png: Data, tiff: Data) = {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 96, pixelsHigh: 64, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -77,7 +57,6 @@ enum ClipboardWebCopies {
         return (rep.representation(using: .png, properties: [:])!, rep.representation(using: .tiff, properties: [:])!)
     }()
 
-    /// The demo's copies, oldest first, each named for what it shows.
     static let demo: [(name: String, values: Values)] = [
         ("Figma Design layer", figma()),
         ("Five Figma layers", figma(nodes: "1:2|23|0|0,1:3|23|0|0,1:4|6|0|0,1:6|23|0|0,1:5|23|0|0")),
@@ -98,12 +77,39 @@ enum ClipboardWebCopies {
         ("Text from a chat page", chatReply)
     ]
 
-    /// One clipboard item holding these flavors.
     static func item(_ values: Values) -> NSPasteboardItem {
         let item = NSPasteboardItem()
         for value in values { item.setData(value.data, forType: value.type) }
         return item
     }
-    /// In type-name order, as ClipEdge captures them.
     private static func sorted(_ values: Values) -> Values { values.sorted { $0.type.rawValue < $1.type.rawValue } }
+}
+
+extension ClipboardWebCopies {
+    static func finderPDF(in folder: URL) throws -> Values {
+        let url = folder.appendingPathComponent("Coastal survey.pdf")
+        var box = CGRect(x: 0, y: 0, width: 480, height: 340)
+        guard let pdf = CGContext(url as CFURL, mediaBox: &box, nil) else { throw CocoaError(.fileWriteUnknown) }
+        for (index, title) in ["Harbor at dawn", "Tide pools", "Harbor at dusk"].enumerated() {
+            pdf.beginPDFPage(nil)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: pdf, flipped: false)
+            let ink = NSColor(srgbRed: 0.06, green: 0.22, blue: 0.27, alpha: 1)
+            func line(_ words: String, _ y: CGFloat, _ size: CGFloat) {
+                (words as NSString).draw(at: NSPoint(x: 34, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold), .foregroundColor: ink])
+            }
+            line("COASTAL SURVEY     /     0\(index + 1)", 286, 15)
+            line(title, 228, 38)
+            for bar in 0..<12 {
+                let height = 78 + 55 * sin(Double(bar) / 2 + Double(index) * 2)
+                pdf.setFillColor(NSColor(srgbRed: 0.06, green: 0.52, blue: 0.57, alpha: 1).cgColor)
+                pdf.fill(CGRect(x: 34 + bar * 35, y: 68, width: 24, height: Int(height)))
+            }
+            line("Water level by hour", 28, 17)
+            NSGraphicsContext.restoreGraphicsState()
+            pdf.endPDFPage()
+        }
+        pdf.closePDF()
+        return [(.fileURL, Data(url.absoluteString.utf8)), (.string, Data(url.path.utf8))]
+    }
 }

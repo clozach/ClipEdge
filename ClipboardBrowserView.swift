@@ -1,11 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// The drawer's content: the shared list (tabs, Select, search, count line and cards) laid out
-/// down the drawer, with the image zoom.
 final class ClipboardBrowserView: NSView {
-    /// The drawer's cards hold its keyboard; its tabs name their key in a tooltip too; the image-text
-    /// note takes the Quick Look hint's place.
     let list: ClipboardBrowserList
     var keymap: ClipboardKeymap { list.keymap }
     var tabs: ClipboardTabBar { list.tabs }
@@ -17,20 +13,28 @@ final class ClipboardBrowserView: NSView {
     private let scroll = NSScrollView()
     var quickLookHint = "⌃⌥Space" { didSet { rebuild() } }
     private let zoomLabels = ["3 across", "2", "1"].map { NSTextField(labelWithString: $0) }
+    let versionLabel = ClipboardVersionCorner.make(identifier: "drawer.version")
     private var attachedID: UUID?
     private var layoutTargets: [ObjectIdentifier: NSRect] = [:]
     private var pendingPromotion: UUID?
     var onInteraction: (() -> Void)? { get { list.onInteraction } set { list.onInteraction = newValue } }
-    /// The drawer's answer to an action on an entry; the search and the tabs are the list's own.
     var perform: (ClipboardBrowserAction, ClipboardEntry?) -> Bool { get { list.perform } set { list.perform = newValue } }
     var onHover: ((ClipboardEntry) -> Void)? { get { list.onHover } set { list.onHover = newValue } }
     var onVisibleEntriesChange: (() -> Void)?
-    /// Where Tab goes after the drawer's last control (Select): the header's gear, given by the
-    /// drawer; the search when nothing is.
     weak var keyLoopExit: NSView? { didSet { refreshKeyLoop() } }
     var currentTab: ClipboardBrowserTab { list.tab }
     var imagesOnly: Bool { currentTab == .images }
-    var columns: Int { imagesOnly ? 4 - Int(zoom.doubleValue.rounded()) : 1 }
+    private var tileStyle: ClipboardTileStyle {
+        switch currentTab {
+        case .all, .text: return .row
+        case .images: return .image
+        case .colors: return .color
+        }
+    }
+    var columns: Int {
+        if currentTab == .colors { return ClipboardColorGrid(width: scroll.contentSize.width).columns }
+        return imagesOnly ? 4 - Int(zoom.doubleValue.rounded()) : 1
+    }
     var visibleEntries: [ClipboardEntry] { list.visibleEntries }
     override var isFlipped: Bool { true }
 
@@ -53,7 +57,7 @@ final class ClipboardBrowserView: NSView {
         scroll.drawsBackground = false
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-        [tabs, selectButton, search, zoom, scroll, countLine.count, countLine.storage, countLine.empty, countLine.note].forEach(addSubview)
+        [tabs, selectButton, list.pinsButton, search, zoom, scroll, countLine.count, countLine.storage, countLine.empty, countLine.note, countLine.queryNote, versionLabel].forEach(addSubview)
         search.nextKeyView = canvas
         canvas.nextKeyView = tabs
         refreshKeyLoop()
@@ -67,10 +71,7 @@ final class ClipboardBrowserView: NSView {
         rebuild(animatePromotion: true)
     }
     private func filterChanged() { rebuild(); scroll.contentView.scroll(to: .zero) }
-    /// F or ⌘F from the cards: the keyboard goes to the search, its text selected so typing replaces it.
     func focusSearch() { list.focusSearch(selectingAll: true) }
-    /// A tab chosen by its number key; the keyboard stays with the cards, and the card they act on
-    /// stays in view, as zooming keeps it.
     func choose(_ tab: ClipboardBrowserTab) { list.choose(tab) }
     @objc private func zoomChanged() { layoutTiles(); canvas.selected.map { canvas.choose($0.entry.id) } }
     @objc private func scrolled() { ClipboardTileTooltip.shared.hide(); window?.invalidateCursorRects(for: canvas) }
@@ -78,12 +79,14 @@ final class ClipboardBrowserView: NSView {
     private func rebuild(animatePromotion: Bool = false) {
         let previousTiles = canvas.tiles
         let visible = visibleEntries
-        pendingPromotion = animatePromotion && previousTiles.first?.imageOnly == imagesOnly
+        pendingPromotion = animatePromotion && previousTiles.first?.style == tileStyle
             ? Self.promotedEntry(from: previousTiles.map { $0.entry.id }, to: visible.map(\.id)) : nil
         let next = ClipboardHint.key(ClipboardKeyLabel(shown: quickLookHint, spoken: quickLookHint))
-        countLine.resting = ("Quick Look  " + (keymap.key(.quickLook).map { .key($0) + " · " } ?? "") + next,
+        let space = keymap.key(.quickLook).map { ClipboardHint.key($0) }
+        countLine.resting = ("Quick Look  " + (space.map { $0 + " · " } ?? "") + next,
                              "\(keymap.help("Quick Look hovered item", .quickLook))\nNext clipboard item ← \(quickLookHint)")
-        list.showTiles(style: imagesOnly ? .image : .row, liftedID: attachedID)
+        countLine.restingCompact = "Quick Look  " + (space ?? next)
+        list.showTiles(style: tileStyle, liftedID: attachedID)
         let displayed = Set(canvas.tiles.map(ObjectIdentifier.init))
         layoutTargets = layoutTargets.filter { displayed.contains($0.key) }
         if let id = pendingPromotion, let promoted = canvas.tiles.first(where: { $0.entry.id == id }) {
@@ -97,14 +100,12 @@ final class ClipboardBrowserView: NSView {
         if let id = canvas.selectedID { canvas.choose(id, reveal: false) }
         if previousTiles.map({ $0.entry.id }) != visible.map(\.id) { onVisibleEntriesChange?() }
     }
-    /// search → cards → tabs → (zoom, under Images) → Select → `keyLoopExit` → … → search, as
-    /// Clear… sat in it before Select took its place.
     private func refreshKeyLoop() {
         tabs.nextKeyView = imagesOnly ? zoom : selectButton
         zoom.nextKeyView = selectButton
-        selectButton.nextKeyView = keyLoopExit ?? search
+        selectButton.nextKeyView = list.pinsButton
+        list.pinsButton.nextKeyView = keyLoopExit ?? search
     }
-    /// Only a move-to-front qualifies. Filtering, insertion and OCR refreshes don't animate.
     static func promotedEntry(from previous: [UUID], to current: [UUID]) -> UUID? {
         guard previous.count == current.count, let first = current.first,
               previous.first != first, previous.contains(first),
@@ -114,56 +115,78 @@ final class ClipboardBrowserView: NSView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        // Select at the tabs' right, where Clear… was, as wide as Done or Select needs, level with
-        // the tabs' middle; the tabs as tall as their size draws them, everything below after them.
-        // A drawer dragged too narrow for both (2026-10-16) puts Select under the search, at the end
-        // of the count line, as the ⌥⌘\ window does, so the tabs keep their whole names and keys.
         let select = selectButton.preferredWidth
         let tabsHeight = tabs.intrinsicContentSize.height
         let besideTabs = tabs.naturalWidth + 8 + select <= w - 32
         let tabsWidth = max(0, besideTabs ? w - 32 - select - 8 : w - 32)
         tabs.fill(width: tabsWidth)
-        tabs.frame = NSRect(x: 16, y: 17, width: max(tabsWidth, tabs.fittingSize.width), height: tabsHeight)
-        search.frame = NSRect(x: 16, y: tabs.frame.maxY + 10, width: w - 32, height: 26)
-        let countY = search.frame.maxY + 8
-        selectButton.frame = besideTabs ? NSRect(x: w - 16 - select, y: round(tabs.frame.midY - 12), width: select, height: 24)
-            : NSRect(x: w - 16 - select, y: countY - 3, width: select, height: 24)
-        let countRight = besideTabs ? w - 16 : selectButton.frame.minX - 8
+        let margin = ClipboardDesign.Gap.separate, related = ClipboardDesign.Gap.related, control = ClipboardDesign.Height.control
+        tabs.frame = NSRect(x: margin, y: ClipboardDesign.Gap.tipRoom, width: max(tabsWidth, tabs.fittingSize.width), height: tabsHeight)
+        let pinsWidth = ceil(list.pinsButton.intrinsicContentSize.width)
+        search.frame = NSRect(x: margin, y: tabs.frame.maxY + ClipboardDesign.Gap.separate, width: max(0, w - margin - pinsWidth - related - margin), height: 26)
+        list.pinsButton.frame = NSRect(x: w - margin - pinsWidth, y: round(search.frame.midY - control / 2), width: pinsWidth, height: control)
+        search.fitPlaceholder()
+        let countY = search.frame.maxY + related
+        selectButton.frame = besideTabs ? NSRect(x: w - margin - select, y: round(tabs.frame.midY - control / 2), width: select, height: control)
+            : NSRect(x: w - margin - select, y: countY + 9 - round(control / 2), width: select, height: control)
+        let countRight = besideTabs ? w - margin : selectButton.frame.minX - related
         let countWidth = max(94, ceil(countLine.count.fittingSize.width))
         countLine.count.frame = NSRect(x: countRight - countWidth, y: countY, width: countWidth, height: 18)
-        // The floppy warning, when it shows, just before the count's words.
         countLine.storage.frame = NSRect(x: countLine.count.frame.minX - countLine.storageWidth, y: countY, width: ClipboardStorageWarning.side, height: ClipboardStorageWarning.side)
         let noteWidth = max(0, countLine.count.frame.minX - countLine.storageWidth - 4 - 16)
+        countLine.fitNote(width: noteWidth)
         let noteHeight = max(18, ceil(countLine.note.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: noteWidth, height: 1_000)).height ?? 18))
         countLine.note.frame = NSRect(x: 16, y: countY, width: noteWidth, height: noteHeight)
+        countLine.queryNote.frame = countLine.note.frame
         let below = countY + 10 + noteHeight
         zoom.frame = NSRect(x: 23, y: below, width: w - 46, height: 21)
         zoomLabels[0].frame = NSRect(x: 23, y: below + 23, width: 80, height: 18)
         zoomLabels[1].frame = NSRect(x: w / 2 - 40, y: below + 23, width: 80, height: 18)
         zoomLabels[2].frame = NSRect(x: w - 103, y: below + 23, width: 80, height: 18)
         let top: CGFloat = imagesOnly ? below + 50 : below
-        scroll.frame = NSRect(x: 12, y: top, width: w - 24, height: max(0, bounds.height - top - 12))
+        scroll.frame = NSRect(x: 12, y: top, width: w - 24, height: max(0, bounds.height - top - Self.bottomStrip))
+        placeVersion()
         countLine.empty.frame = NSRect(x: 24, y: top + 50, width: w - 48, height: 50)
         layoutTiles()
     }
+    static let bottomStrip: CGFloat = 12
+    private func placeVersion() {
+        let inset = ClipboardVersionCorner.rightInset(clearingCornerOfScreenRadius: ClipboardDesign.Radius.drawer, in: self)
+        let height = ceil(versionLabel.fittingSize.height)
+        versionLabel.frame = ClipboardVersionCorner.frame(of: versionLabel, inFlipped: bounds, rightInset: inset,
+                                                          footAbove: max(0, round((Self.bottomStrip - height) / 2)))
+    }
     private func layoutTiles() {
         let width = scroll.contentSize.width
+        if currentTab == .colors {
+            let grid = ClipboardColorGrid(width: width)
+            arrangeTiles(columns: grid.columns, height: grid.height(for: canvas.tiles.count), frameAt: grid.frame(at:))
+            return
+        }
         let gap: CGFloat = 8
+        guard imagesOnly else {
+            let frames = list.rowFrames(width: width, gap: gap)
+            arrangeTiles(columns: 1, height: frames.last.map { $0.maxY + gap } ?? 0) { frames[$0] }
+            return
+        }
         let columns = self.columns
-        canvas.columns = columns
         let side = floor((width - gap * CGFloat(columns - 1)) / CGFloat(columns))
-        let height: CGFloat = imagesOnly ? side : list.rowHeight(.row)
         let rows = Int(ceil(Double(canvas.tiles.count) / Double(columns)))
-        canvas.frame.size = NSSize(width: width, height: max(scroll.contentSize.height, CGFloat(rows) * (height + gap)))
+        arrangeTiles(columns: columns, height: CGFloat(rows) * (side + gap)) { index in
+            NSRect(x: CGFloat(index % columns) * (side + gap), y: CGFloat(index / columns) * (side + gap), width: side, height: side)
+        }
+    }
+    private func arrangeTiles(columns: Int, height: CGFloat, frameAt: (Int) -> NSRect) {
+        canvas.columns = columns
+        canvas.frame.size = NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height, height))
         let animate = pendingPromotion != nil && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         pendingPromotion = nil
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animate ? 0.3 : 0
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             for (index, tile) in canvas.tiles.enumerated() {
-                let frame = NSRect(x: CGFloat(index % columns) * (side + gap), y: CGFloat(index / columns) * (height + gap), width: side, height: height)
+                let frame = frameAt(index)
                 let key = ObjectIdentifier(tile)
-                // An unrelated refresh must not snap or restart an in-flight move.
                 guard layoutTargets[key] != frame else { continue }
                 if animate, layoutTargets[key] != nil { tile.animator().frame = frame }
                 else { tile.layer?.removeAllAnimations(); tile.frame = frame }

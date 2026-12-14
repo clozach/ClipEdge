@@ -1,9 +1,7 @@
 #!/bin/bash
-# Installs the latest published release without building it. That release is signed with one
-# certificate and keeps itself up to date, so macOS permissions are approved once.
-# Exit 3: the latest release is not such a copy; build from source instead (tools/update.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source tools/release-kit-sources.sh
 if [[ $(uname -s) != Darwin ]] || ! xcrun --find swiftc >/dev/null 2>&1; then
     echo 'macOS Command Line Tools are required. Run xcode-select --install, finish the Apple installer, then retry.' >&2
     exit 1
@@ -47,7 +45,7 @@ if codesign -dv "$app" 2>&1 | grep -q '^Signature=adhoc' || ! /usr/libexec/Plist
     echo "Release $tag is not a self-updating copy (no certificate signature or no update feed). Nothing was changed. Build from source with: bash tools/update.sh" >&2
     exit 3
 fi
-xcrun swiftc InstallSupport.swift tools/Installer.swift -o .build/installer -framework AppKit
+xcrun swiftc ${release_kit_sources[@]+"${release_kit_sources[@]}"} InstallSupport.swift tools/Installer.swift -o .build/installer -framework AppKit
 .build/installer prepare "$receipt"
 .build/installer finish "$receipt" "$PWD/$app"
 trap - EXIT

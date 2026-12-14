@@ -2,8 +2,6 @@ import AppKit
 import Vision
 import CoreServices
 
-/// Search data is derived from retained payloads. A picture's text is also kept beside its item
-/// in the history's store (`ClipboardHistoryFile.saveText`), so it is read once, not every launch.
 final class ClipboardSearchIndexer {
     struct Environment {
         var fileText: (URL) -> String? = { url in
@@ -30,8 +28,6 @@ final class ClipboardSearchIndexer {
     func index(_ entry: ClipboardEntry, image suppliedImage: CGImage? = nil,
                completion: @escaping (ClipboardSearchState) -> Void) {
         let urls = entry.fileURLs
-        // File images arrive already decoded at full resolution. Never OCR a file's
-        // type icon or Quick Look fallback. In-memory clipboard images stay unchanged.
         let image = suppliedImage ?? (urls.isEmpty && entry.isImage
             ? entry.thumbnail?.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil)
         let environment = self.environment

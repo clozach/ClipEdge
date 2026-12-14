@@ -1,8 +1,6 @@
 import AppKit
 
 final class ClipboardMagnetController {
-    /// Effects that reach outside the fixture process. Release preparation
-    /// suppresses them while retaining the controller's layout and lifecycle.
     struct SystemEffects {
         var setCursor: (NSCursor) -> Void = { $0.set() }
         var registerArrow: (ClipboardHotKey) -> Void = { _ = $0.register() }
@@ -19,8 +17,6 @@ final class ClipboardMagnetController {
     private(set) var presentation: Presentation = .hidden {
         didSet { if presentation != oldValue { onPresentationChange?() } }
     }
-    /// Quick Look opened, moved or closed, or the small magnet came or went (the drawer's selection
-    /// panel gives way to Quick Look's drawer magnet and returns when it closes).
     var onPresentationChange: (() -> Void)?
     var isQuickLook: Bool {
         switch presentation { case .carousel, .drawer: return true; default: return false }
@@ -31,16 +27,11 @@ final class ClipboardMagnetController {
     }
     var isVisible: Bool { panel.isVisible }
     var frame: NSRect { panel.frame }
-    /// Quick Look beside the open drawer, which turns over to the raw data; nil otherwise.
     var drawerCarousel: ClipboardCarouselView? { drawerAnchor == nil ? nil : panel.contentView as? ClipboardCarouselView }
-    /// Its panel has the keyboard: a click in the raw data's text can give it.
     var holdsKeyboard: Bool { panel.isVisible && panel.isKeyWindow }
-    /// The keys Quick Look's turn button and raw data name: the drawer's.
+    var window: NSWindow { panel }
     var keymap = ClipboardKeymap.drawer
-    /// Where a part copied from the raw data goes; the drawer routes it through its store.
     var copyPart: (ClipboardRawCopy) -> Bool = { $0.write(to: .general) }
-    /// Where the keyboard goes when Quick Look's raw data's text lets go of it (the entry changes, the
-    /// preview turns back, Esc): the drawer's cards. Every Quick Look it shows uses it.
     var returnKeyboard: () -> Void = {}
     var pasteDiagnostics: [String: Any] { pasteMonitor.diagnostics }
     var onNavigate: ((Int) -> Void)?
@@ -56,17 +47,10 @@ final class ClipboardMagnetController {
     private var previewSize = NSSize.zero
     private var motion: Motion?
     private var isHolding = false
-    /// What the small magnet was drawn from: late facts, a thumbnail or a new
-    /// appearance redraw it.
     private var smallContent: (entry: ClipboardEntry, metadata: ClipboardMetadata, thumbnail: NSImage?)?
     private var appearanceObservation: NSKeyValueObservation?
-    // This is a rendered-pixel limit, including padding and the holding glyph.
-    // Convert it to AppKit points using the display under the attachment.
     private var maximumAttachmentPixels: CGFloat { drawerAnchor != nil ? .greatestFiniteMagnitude : (isQuickLook ? 840 * previewScale() : 350) }
-    /// The preview size (Settings, 2026-10-16): Quick Look at the pointer is 420 × 340 points at
-    /// 100%, at most 840 pixels a side; beside the drawer its anchor carries the size.
     var previewScale: () -> CGFloat = { 1 }
-    /// The Text size: Quick Look's caption and the held magnet's words grow with it.
     var textScale: () -> CGFloat = { 1 }
     static let pointerPreviewSize = NSSize(width: 420, height: 340)
     private let holdingGlyphHeight: CGFloat = 25
@@ -88,8 +72,6 @@ final class ClipboardMagnetController {
          commandClickEnabled: Bool = true, systemEffects: SystemEffects = SystemEffects()) {
         let isolated = ClipboardWindow.isIsolatedTestRun
         self.systemEffects = isolated ? nil : systemEffects
-        // Explicit fake monitors keep their injected-event tests. The normal
-        // default must never observe the user's apps from a release test run.
         let pasteMonitor = suppliedMonitor ?? PasteMonitor(environment: isolated ? .init(
             accessibilityTrusted: { false }, listenAccess: { false }, externalApplication: { false },
             keyAction: { nil }, pointerLocation: { .zero },
@@ -108,10 +90,8 @@ final class ClipboardMagnetController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        // Keep all attachment pixels inside the bounded preview rectangle.
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
-        // Carousel buttons must not steal the destination app's keyboard focus.
         panel.becomesKeyOnlyIfNeeded = true
         panel.ignoresMouseEvents = true
         pasteMonitor.onCancel = { [weak self] in self?.onCancel?() }
@@ -122,8 +102,6 @@ final class ClipboardMagnetController {
         commandClick.onFailure = { NSSound.beep() }
         previousKey.onPress = { [weak self] in self?.onNavigate?(-1) }
         nextKey.onPress = { [weak self] in self?.onNavigate?(1) }
-        // The small magnet is a snapshot, so it cannot follow the Mac into dark
-        // or light by itself. Redraw it once AppKit has passed the change on.
         appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.redrawSmall() }
         }
@@ -157,14 +135,12 @@ final class ClipboardMagnetController {
         if commandClickEnabled { systemEffects?.startCommandClick(commandClick) }
     }
 
-    /// Disk facts and Quick Look thumbnails arrive after a copy has attached.
     func refreshSmall(_ entry: ClipboardEntry) {
         guard presentation == .small, let shown = smallContent, shown.entry.id == entry.id,
               shown.metadata != entry.metadata || shown.thumbnail !== entry.thumbnail else { return }
         installSmallPreview(for: entry)
     }
 
-    /// Only while it is held: a magnet on its way into a paste or back to its slot keeps its look.
     private func redrawSmall() {
         guard presentation == .small, isHolding, let shown = smallContent else { return }
         installSmallPreview(for: shown.entry)
@@ -179,8 +155,6 @@ final class ClipboardMagnetController {
         panel.setFrame(NSRect(origin: visibleFrame.origin, size: preview.size), display: false)
         panel.contentView = preview.view
         preview.view.layoutSubtreeIfNeeded()
-        // Freeze the preview into an image so shrinking the panel also shrinks
-        // its text, corners and image, rather than reflowing its constraints.
         if let bitmap = preview.view.bitmapImageRepForCachingDisplay(in: preview.view.bounds) {
             preview.view.cacheDisplay(in: preview.view.bounds, to: bitmap)
             let image = NSImage(size: preview.size)
@@ -196,8 +170,6 @@ final class ClipboardMagnetController {
                       anchor: ClipboardDrawerPreviewAnchor? = nil) {
         let previousFrame = presentation == .carousel && panel.isVisible ? panel.frame : nil
         let retainedView = isQuickLook && motion == nil ? panel.contentView as? ClipboardCarouselView : nil
-        // Cancel stale paste work without ordering out or blanking the remote
-        // Quick Look view between hovered items.
         if retainedView != nil { stopObservation() } else { hide() }
         presentation = anchor.map(Presentation.drawer) ?? .carousel
         isHolding = true
@@ -205,7 +177,6 @@ final class ClipboardMagnetController {
         let view = retainedView ?? ClipboardCarouselView(entry: entry, urls: urls, position: position, count: count, keymap: keymap)
         view.textScale = textScale()
         view.update(entry: entry, urls: urls, position: position, count: count)
-        // Beside the open drawer only: the medium cursor magnet takes no keys, so it stays on the preview.
         view.allowsFlip = anchor != nil
         view.raw.copier = { [weak self] part in self?.copyPart(part) ?? false }
         view.raw.returnKeyboard = { [weak self] in self?.returnKeyboard() }
@@ -220,8 +191,6 @@ final class ClipboardMagnetController {
         panel.orderFrontRegardless()
         startTimer()
         pasteMonitor.start()
-        // The open drawer owns local keys, including search-field caret movement.
-        // Only the cursor carousel needs bare arrows while another app is active.
         if anchor == nil { systemEffects?.registerArrow(previousKey); systemEffects?.registerArrow(nextKey) }
         if commandClickEnabled { systemEffects?.startCommandClick(commandClick) }
     }
@@ -235,32 +204,20 @@ final class ClipboardMagnetController {
         panel.contentView?.layoutSubtreeIfNeeded()
     }
 
-    /// The keyboard goes back to the drawer: Quick Look's panel lets go of the raw data's text it held.
     func releaseKeyboard() { panel.makeFirstResponder(nil) }
-    /// Quick Look beside the drawer takes the keyboard, for its raw data's text to be read by key.
     func takeKeyboard() { panel.makeKey() }
 
-    /// Quick Look hiding while its panel holds the keyboard (a copy ends it, its × or Esc drops it) gives the
-    /// keyboard back by the one rule (`ClipboardKeyboardReturn`). Ordered out holding it, AppKit would hand
-    /// it to another ClipEdge window (the drawer's tab, or the ⌥⌘\ window off screen) and bring ClipEdge to
-    /// the front.
     func hide() {
         stopObservation()
-        // Decided before anything closes, from where the keyboard is now.
         let keyboard = ClipboardKeyboardReturn.after(.quickLook(besideOpenDrawer: drawerAnchor != nil), holdingKeyboard: holdsKeyboard)
         presentation = .hidden
         smallContent = nil
-        // Its raw data's text holding the keyboard gives it to the drawer's cards as it goes (`returnKeyboard`).
         (panel.contentView as? ClipboardCarouselView)?.closePreview()
         switch keyboard {
         case .takeBack:
-            // The panel itself still holding it (a click on it, not its text): the cards take it back the same way.
             if holdsKeyboard { returnKeyboard() }
             ClipboardWindow.orderOutReturningKeyboard(panel)
         case .letGo where holdsKeyboard:
-            // No drawer open to take it back. Gated now, a ClipEdge window opening at this moment could not
-            // take the keyboard (the ⌥⌘\ window cancels Quick Look as it opens), so the panel stays a moment,
-            // unseen, and leaves through the keyboard gate, as the drawer's panel does.
             panel.alphaValue = 0
             panel.ignoresMouseEvents = true
             guard !lettingGo else { return }
@@ -271,12 +228,8 @@ final class ClipboardMagnetController {
         }
     }
 
-    /// Hidden holding the keyboard with no drawer open to take it back, the panel leaves a moment later (`letGoOfKeyboard`).
     private var lettingGo = false
 
-    /// The panel goes out through the keyboard gate, so the app in front has the keyboard; shown again
-    /// meanwhile (the small magnet of the copy that ended Quick Look), it comes straight back without it. A
-    /// ClipEdge window that took the keyboard meanwhile keeps it.
     private func letGoOfKeyboard() {
         lettingGo = false
         let showing = presentation != .hidden
@@ -312,8 +265,6 @@ final class ClipboardMagnetController {
     private func finishMotion(to destination: Motion.Destination, duration: TimeInterval,
                               completion: (() -> Void)?) {
         presentationGeneration += 1
-        // Small magnets are already snapshots. Keep Quick Look live: its remote
-        // content is absent from cacheDisplay snapshots and would flash blank.
         panel.ignoresMouseEvents = true
         commandClick.stop(); previousKey.unregister(); nextKey.unregister()
         pasteMonitor.stop()
@@ -337,7 +288,6 @@ final class ClipboardMagnetController {
         guard let motion else {
             if isHolding {
                 if drawerAnchor != nil { return }
-                // The medium magnet settles while the pointer reaches its controls.
                 if presentation == .carousel && panel.frame.insetBy(dx: -24, dy: -24).contains(NSEvent.mouseLocation) { return }
                 panel.setFrame(pointerFrame(), display: true)
             }
@@ -385,8 +335,6 @@ final class ClipboardMagnetController {
         guard isHolding, !pasteCompletionScheduled else { return }
         pasteCompletionScheduled = true
         let generation = presentationGeneration
-        // Preserve the location of the actual paste even if the pointer moves
-        // while the destination is consuming the fully materialized clipboard.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self, self.presentationGeneration == generation, self.isHolding else { return }
             self.onPaste?(point)
@@ -416,7 +364,6 @@ final class ClipboardMagnetController {
     }
 
     private func cappedFrame(_ rect: NSRect) -> NSRect {
-        // A preview crossing a display boundary must fit on both displays.
         let scale = NSScreen.screens.filter { $0.frame.intersects(rect) }
             .map(\.backingScaleFactor).max() ?? 1
         let size = cappedSize(rect.size, scale: scale)

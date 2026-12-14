@@ -34,7 +34,6 @@ import AppKit
         let magnet = ClipboardMagnetController(panel: panel, commandClickEnabled: false)
         let drawer = ClipboardDrawerController(store: store, magnetController: magnet, panel: drawerPanel, defaults: nil)
         defer { drawer.stop(); store.stop() }
-        // The pointer moves onto every card it hovers.
         var moved = 0.0
         drawer.browser.canvas.pointer = { moved += 1; return NSPoint(x: moved, y: 0) }
         let entries = store.entries, order = entries.map(\.id)
@@ -111,9 +110,6 @@ import AppKit
         print("PASS: \(assertions) drawer-preview geometry/hover/lifecycle/opening assertions; named board, no input injection")
     }
 
-    /// Every opening clears the drawer's search and chooses the newest entry in
-    /// the tab it had (Al, 2026-10-10: a search left from before hid what he had
-    /// just copied). Clearing happens as it opens, so nothing moves while it is open.
     private static func drawerOpeningChecks() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -155,7 +151,6 @@ import AppKit
 
         let sunset = store.entries.first { $0.title == "Sunset walk" }!
 
-        // Settings › Cursor magnets › From the drawer.
         drawer.pickupMagnet = { false }
         let ocean = store.entries.first { $0.title == "Ocean swim" }!
         _ = drawer.browser.canvas.answer(.primary, ocean)
@@ -170,7 +165,6 @@ import AppKit
         check(store.stagedEntryID == nil && magnet.presentation == .hidden && board.string(forType: .string) == "Forest walk",
               "turning From the drawer off lets go of the tile, leaving it on the clipboard")
 
-        // A Quick Look preview turns into a magnet when the drawer is touched; with drawer magnets off it closes.
         _ = drawer.browser.canvas.answer(.quickLook, sunset)
         check(magnet.isQuickLook && store.stagedEntryID == sunset.id, "Space on a tile opens Quick Look")
         drawer.pickupMagnet = { false }
@@ -183,7 +177,6 @@ import AppKit
         check(store.stagedEntryID == sunset.id && magnet.presentation == .small, "with it on, the preview turns into a magnet as before")
         store.cancelStaging()
 
-        // A copy made elsewhere while Quick Look is open is never overwritten by the old clipboard.
         for magnetsOn in [false, true] {
             drawer.pickupMagnet = { magnetsOn }
             _ = drawer.browser.canvas.answer(.quickLook, sunset)
@@ -197,10 +190,6 @@ import AppKit
 }
 
 extension DrawerPreviewTests {
-    /// The drawer opens on the tab it had unless something copied since it closed
-    /// would be hidden there; then it opens on All (Al, 2026-10-10: "If on Images when
-    /// an image is copied, retain the tab. Ditto for text. If the type copied doesn't
-    /// match the tab: All."). Made-up copies on a named board.
     static func drawerTabChecks() {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -227,7 +216,6 @@ extension DrawerPreviewTests {
             browser.tabs.selectedSegment = tab.rawValue
             browser.tabs.sendAction(browser.tabs.action!, to: browser.tabs.target)
         }
-        /// Closes the drawer, copies while it is closed, then opens it again.
         func reopen(copying copies: () -> ClipboardEntry?) -> ClipboardEntry? {
             drawer.hide(animated: false)
             let last = copies()
@@ -271,7 +259,6 @@ extension DrawerPreviewTests {
         _ = reopen { nil }
         opened(on: .images, choosing: store.entries.first(where: \.isImage), "on Images with nothing copied since closing, Images stays, its newest chosen")
 
-        // Leaving the drawer and coming back within its close grace never closes it, so nothing changes.
         choose(.text)
         browser.search.stringValue = "walk"; browser.search.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
         browser.canvas.choose(forest.id)
@@ -296,9 +283,6 @@ extension DrawerPreviewTests {
         opened(on: .all, choosing: picture, "a picture copied during the close grace, which Text hides, opens the next opening on All")
     }
 
-    /// Typing left in the search when the drawer closed is not undone against the next
-    /// opening's empty search, which threw NSRangeException. The real window class,
-    /// isolated, since its field editor shares the window's undo.
     static func searchUndoChecks() {
         let marker = "CLIPEDGE_TEST_PREVIEW_ROOT", previous = ProcessInfo.processInfo.environment[marker]
         setenv(marker, ClipboardMaterializer.defaultRoot.deletingLastPathComponent().appendingPathComponent("ClipEdge-drawer-undo-\(UUID().uuidString)").path, 1)
@@ -313,7 +297,6 @@ extension DrawerPreviewTests {
         drawer.show(on: NSScreen.main!)
         browser.focusSearch()
         (panel.firstResponder as? NSTextView)?.insertText("walk", replacementRange: NSRange(location: NSNotFound, length: 0))
-        // Undo groups typing by run-loop pass; run one so the typing is a finished step.
         RunLoop.current.add(Timer(timeInterval: 0.01, repeats: false) { _ in }, forMode: .default)
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         check(browser.search.stringValue == "walk" && panel.undoManager?.canUndo == true, "typing in the drawer's search can be undone while it is open")

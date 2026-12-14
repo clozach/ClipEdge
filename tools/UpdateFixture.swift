@@ -1,10 +1,9 @@
 import AppKit
+import CryptoKit
 
-/// A stand-in app for the end-to-end update check. It carries ClipEdge's real updater and nothing
-/// else: no clipboard, no shortcuts, no windows. It has its own bundle identifier, so it can run
-/// while ClipEdge runs. Each launch appends what it did to `log.txt` two folders above the bundle.
 @main enum UpdateFixture {
     @MainActor static func main() {
+        if signingTool(CommandLine.arguments) { return }
         let bundle = Bundle.main
         let root = bundle.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
         let log = root.appendingPathComponent("log.txt")
@@ -52,5 +51,25 @@ import AppKit
         }
         NSApplication.shared.setActivationPolicy(.prohibited)
         NSApplication.shared.run()
+    }
+
+    static func signingTool(_ arguments: [String]) -> Bool {
+        switch (arguments.count, arguments.dropFirst().first) {
+        case (3, "keygen"):
+            let key = Curve25519.Signing.PrivateKey()
+            FileManager.default.createFile(atPath: arguments[2], contents: Data(key.rawRepresentation.base64EncodedString().utf8),
+                                           attributes: [.posixPermissions: 0o600])
+            print(key.publicKey.rawRepresentation.base64EncodedString())
+            return true
+        case (4, "sign"):
+            guard let text = try? String(contentsOfFile: arguments[2], encoding: .utf8), let raw = Data(base64Encoded: text),
+                  let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw),
+                  let manifest = FileManager.default.contents(atPath: arguments[3]),
+                  let signature = try? key.signature(for: manifest) else { exit(EXIT_FAILURE) }
+            print(signature.base64EncodedString())
+            return true
+        default:
+            return false
+        }
     }
 }

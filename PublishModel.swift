@@ -3,9 +3,19 @@ import Foundation
 struct PublishDifference: Equatable {
     var latestVersion: String
     var detail: String
+    var nextVersion: String? = nil
+
+    static let longestVersion = "88.88.88"
+
+    static func shownVersion(_ value: Any?) -> String? {
+        guard let text = value as? String,
+              text.range(of: "^[0-9]{1,2}(\\.[0-9]{1,2}){1,2}$", options: .regularExpression) != nil else { return nil }
+        return text
+    }
 }
 
 struct PublishCandidate: Equatable {
+    var productName: String = "ClipEdge"
     var id: String
     var version: String
     var fingerprint: String
@@ -15,13 +25,14 @@ struct PublishCandidate: Equatable {
     var receiptSHA256: String = ""
 }
 
-/// A missing comparison is deliberately different from a verified match.
 enum PublishState: Equatable {
     case hidden
     case checking
     case current(version: String)
     case unknown(String)
     case rebuildRequired(String)
+    case rebuildable(String)
+    case rebuilding
     case different(PublishDifference)
     case preparing(PublishDifference)
     case ready(PublishCandidate, PublishDifference)
@@ -31,9 +42,16 @@ enum PublishState: Equatable {
     case failed(String, PublishDifference?)
     case publishFailed(String, PublishCandidate, PublishDifference)
 
+    var needsRebuild: Bool {
+        switch self {
+        case .rebuildRequired, .rebuildable: return true
+        default: return false
+        }
+    }
+
     var isBusy: Bool {
         switch self {
-        case .checking, .preparing, .reviewing, .publishing, .verifying: return true
+        case .checking, .rebuilding, .preparing, .reviewing, .publishing, .verifying: return true
         default: return false
         }
     }
@@ -53,8 +71,12 @@ enum PublishState: Equatable {
             return shown("Check release ⇧⌘P", "Release status unavailable. \(detail) Click to retry.")
         case .rebuildRequired(let detail):
             return shown("Rebuild needed ⇧⌘P", detail)
+        case .rebuildable(let detail):
+            return shown("Rebuild ⇧⌘P", detail + " Click to rebuild this copy from its source. It then quits, installs the new build and reopens.")
+        case .rebuilding:
+            return shown("Rebuilding…", "Building this copy from its source. When the build matches the source, it quits, installs the new build and reopens.")
         case .different(let difference):
-            return shown("Publish… ⇧⌘P", difference.detail + " Prepare and test a release for review. A published match cannot confirm which version Mom has installed.", bright: true)
+            return shown(difference.nextVersion.map { "Publish \($0)… ⇧⌘P" } ?? "Publish… ⇧⌘P", difference.detail + " Prepare and test a release for review. A published match cannot confirm another installation’s version.", bright: true)
         case .preparing:
             return shown("Preparing release…", "Freezing, testing and signing this copy. Nothing is published yet.", bright: true)
         case .ready:
@@ -81,10 +103,8 @@ struct PublishPresentation: Equatable {
     var isBusy: Bool
     var isEnabled: Bool
     var emphasis: Emphasis
-    /// Fraction of the current prepare or publish command, 0...1; nil draws no fill.
     var progress: Double? = nil
 
-    /// Whole percent, rounded down so only a finished command reads 100.
     var percent: Int? {
         guard let progress, progress.isFinite else { return nil }
         return Int((min(max(progress, 0), 1) * 100 + 1e-9).rounded(.down))

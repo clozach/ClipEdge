@@ -38,7 +38,6 @@ import Foundation
         let duplicate = try app("System Applications/ClipEdge.app", "duplicate")
         let new = try app("build/ClipEdge.app", "new")
         let receipt = root.appendingPathComponent("receipt.json")
-        // Private fixture stand-ins: installation must not touch user-state files.
         let preferences = root.appendingPathComponent("local.codex.ClipEdge.plist")
         let history = root.appendingPathComponent("History.plist")
         let marker = Data("fixture tab placement and history".utf8)
@@ -104,7 +103,6 @@ import Foundation
         try restoreInstall(receiptURL: first, trash: trash)
         check(!fm.fileExists(atPath: clean.path), "first installation undo")
         if CommandLine.arguments.count > 1 {
-            // Real signed bundle + real macOS Trash, still isolated from installed apps.
             let source = URL(fileURLWithPath: CommandLine.arguments[1])
             let target = root.appendingPathComponent("Real Bundle/ClipEdge.app")
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -3,24 +3,16 @@ import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Quiet facts along the edge of history cards, drawer tiles and cursor magnets:
-/// counts for text, size facts for pictures and sound, paths for Finder items.
 struct ClipboardMetadata: Equatable {
     var facts: [String] = []
     var paths: [String] = []
-    /// The site a web copy came from: shown after the facts, never pasted.
     var site: String?
 
     var isEmpty: Bool { facts.isEmpty && paths.isEmpty && site == nil }
     var line: String { (facts + (site.map { ["from \($0)"] } ?? [])).joined(separator: " · ") }
-    /// Paths with the home folder shortened. Display only; paste uses `paths`.
     var displayPaths: [String] { paths.map { ($0 as NSString).abbreviatingWithTildeInPath } }
-    /// Facts first, then each path, for surfaces that wrap.
     var lines: [String] { ([line] + displayPaths).filter { !$0.isEmpty } }
-    /// One line for a narrow row; `lines` stays within reach in previews and help.
     var compact: String { lines.joined(separator: " · ") }
-    /// What a plain-text paste inserts for an item with no text of its own:
-    /// never the site, which says where the copy was made, not what it holds.
     var pasteText: String { (paths + [facts.joined(separator: " · ")]).filter { !$0.isEmpty }.joined(separator: "\n") }
 }
 
@@ -46,7 +38,6 @@ extension ClipboardMetadata {
         return ClipboardMetadata(facts: facts)
     }
 
-    /// Reads the disk and media headers; call it off the main thread.
     static func files(_ urls: [URL]) -> ClipboardMetadata {
         let paths = urls.map(\.path)
         guard urls.count == 1, let url = urls.first else {
@@ -74,9 +65,6 @@ extension ClipboardMetadata {
         return ClipboardMetadata(facts: facts, paths: paths)
     }
 
-    /// No disk reads. A Finder item starts with its paths; `files` adds the rest.
-    /// A copy from a web page says which site, never the page's full address.
-    /// A picture or text that also carries an app's own format says so after its own facts.
     static func immediate(for entry: ClipboardEntry) -> ClipboardMetadata {
         if !entry.fileURLs.isEmpty { return ClipboardMetadata(paths: entry.fileURLs.map(\.path)) }
         var metadata: ClipboardMetadata
@@ -84,7 +72,6 @@ extension ClipboardMetadata {
         case .figma(let copy):
             return ClipboardMetadata(facts: copy.facts)
         case .appData(let data):
-            // The title already names the app; the facts count its formats.
             return ClipboardMetadata(facts: [data.formatsFact], site: ClipboardFlavors.sourceSite(in: entry.values))
         case .image:
             guard let value = entry.values.first(where: { ClipboardFlavors.isPicture($0.type) }) else { return ClipboardMetadata() }
@@ -94,10 +81,8 @@ extension ClipboardMetadata {
             metadata = ClipboardMetadata(facts: [host ?? "Link"])
         case .html(let html):
             if let url = html.address {
-                // A lone address names its site, as a link does.
                 metadata = ClipboardMetadata(facts: [url.host ?? "Link"])
             } else {
-                // A copy longer than the summary reads has at least these counts.
                 metadata = text(html.text)
                 if !html.isComplete { metadata.facts = metadata.facts.map { "at least \($0)" } }
             }
@@ -122,15 +107,16 @@ extension ClipboardMetadata {
     private static func bytes(_ count: Int) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
-    private static func pixelSize(_ source: CGImageSource) -> CGSize? {
+    static func pixelSize(_ source: CGImageSource, oriented: Bool = false) -> CGSize? {
         guard CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
               let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
               width > 0, height > 0 else { return nil }
+        if oriented, let rotation = properties[kCGImagePropertyOrientation] as? NSNumber,
+           (5...8).contains(rotation.intValue) { return CGSize(width: height, height: width) }
         return CGSize(width: width, height: height)
     }
-    /// Sound and video headers load asynchronously; wait briefly off the main thread.
     private static func mediaFacts(_ url: URL) -> (seconds: Double?, size: CGSize?) {
         final class Result: @unchecked Sendable { var seconds: Double?; var size: CGSize? }
         let result = Result()

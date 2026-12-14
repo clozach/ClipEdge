@@ -1,6 +1,5 @@
 import AppKit
 
-/// Materializes files for the cursor carousel and opens payloads in Preview.
 final class ClipboardPreviewService {
     let materializer: ClipboardMaterializer
     init(materializer: ClipboardMaterializer = ClipboardMaterializer()) { self.materializer = materializer }

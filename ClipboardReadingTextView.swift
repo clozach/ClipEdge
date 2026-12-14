@@ -1,11 +1,5 @@
 import AppKit
 
-/// One of the raw data's texts (its overview, a flavor's content), in the window's card and Quick
-/// Look alike. It says when it takes the keyboard or lets it go, and, never editable, it still has a
-/// caret, drawn where it is, that the keys move as in any text: the arrows (with ⌥ a word at a time,
-/// with ⌘ to a line's or the text's ends), and ⇧ with them selects from it. So a part can be selected
-/// and copied without a pointer (AppKit moves nothing in a text that cannot be edited; only its ⇧
-/// moves extend a selection, and only from where a click left one).
 final class ClipboardReadingTextView: NSTextView {
     var onKeyboardChange: (() -> Void)?
     private var holdsKeyboard: Bool { window?.firstResponder === self }
@@ -36,9 +30,6 @@ final class ClipboardReadingTextView: NSTextView {
     override func moveToEndOfDocument(_ sender: Any?) { moveCaret(forward: true) { super.moveToEndOfDocumentAndModifySelection(sender) } }
     override func moveToBeginningOfDocument(_ sender: Any?) { moveCaret(forward: false) { super.moveToBeginningOfDocumentAndModifySelection(sender) } }
 
-    /// The caret moved by `extend` (the same move with ⇧) from the end of the selection the key
-    /// points to, then set down there; a selection first gives way to that end, and ← and → stop
-    /// there, as in any text. It stays in view.
     private func moveCaret(forward: Bool, collapsesFirst: Bool = false, _ extend: () -> Void) {
         let selected = selectedRange()
         setSelectedRange(NSRange(location: forward ? NSMaxRange(selected) : selected.location, length: 0))
@@ -56,8 +47,6 @@ final class ClipboardReadingTextView: NSTextView {
         insertionPointColor.setFill()
         caret.fill()
     }
-    /// Where its caret is drawn, while it holds the keyboard with nothing selected: a point wide,
-    /// a line high.
     var caretRect: NSRect? {
         guard let layout = layoutManager, let container = textContainer else { return nil }
         layout.ensureLayout(for: container)

@@ -1,10 +1,5 @@
 import AppKit
 
-/// "Ask for a preview": the vault found from the publisher tool and
-/// refused elsewhere, slug rules, the brief's exact shape without any payload,
-/// append-on-existing, the transient Copy prompt the store skips, the control
-/// shown only in a maintainer copy, the form's keys, and both entry points.
-/// Briefs go into a temporary vault, never the real one. Made-up copies only.
 @main enum PreviewBriefTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -26,7 +21,6 @@ import AppKit
     private static let fixedDay = Date(timeIntervalSince1970: 1_791_000_000)
     private static var day: String { ClipboardPreviewAsker.day(fixedDay) }
 
-    /// A made-up vault: the folders the real one has, and nothing else.
     private static func makeVault() -> (vault: ClipboardPreviewBriefVault, root: URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ClipEdge-brief-vault-\(UUID().uuidString)", isDirectory: true)
         let tools = root.appendingPathComponent("projects/clipedge/src/tools", isDirectory: true)
@@ -41,13 +35,12 @@ import AppKit
         slugChecks()
         contentChecks()
         writeChecks()
+        attachmentChecks()
         transientCopyChecks()
         windowChecks()
         drawerChecks()
         print("PASS: \(assertions) preview-brief assertions; a temporary vault, made-up copies")
     }
-
-    // MARK: The vault
 
     private static func vaultChecks() {
         let (vault, root) = makeVault()
@@ -60,8 +53,6 @@ import AppKit
         check(ClipboardPreviewBriefVault(publisherTool: hollow) == nil, "a path whose source folder does not exist names no vault")
         check(ClipboardPreviewBriefVault(publisherTool: root.appendingPathComponent("projects/clipedge/src/tools/../tools/publisher.sh")) != nil, "a path with a dot-dot inside still resolves to the same vault")
     }
-
-    // MARK: Slugs
 
     private static func slugChecks() {
         let cases: [(String, String)] = [("iWork", "iwork"), ("Notes", "notes"), ("Fixture", "fixture"), ("../../etc", "etc"), ("a/b c", "a-b-c"),
@@ -89,8 +80,6 @@ import AppKit
             check(file.hasPrefix(vault.projects.standardizedFileURL.path + "/clipedge-preview-") && !file.contains("/../"), "\(name) cannot leave projects/ (\(file))")
         }
     }
-
-    // MARK: The brief
 
     private static func contentChecks() {
         let data = entry([(ClipboardWebCopies.sketchLike, Data("clipedge-fixture-app-data".utf8) + Data(repeating: 0x5A, count: 40))])
@@ -133,7 +122,6 @@ import AppKit
         let request = silent.request(on: day)
         check(request.hasPrefix("\n## Request on \(day)\n\n- App: Fixture") && request.contains("\n\(ClipboardPreviewBrief.defaultAsk)\n"), "a later request carries the formats and the note")
 
-        // Nothing copied reaches a brief: not words, addresses, file names or keys.
         let words = ClipboardPreviewBrief(entry: entry([(.string, Data("ClipEdge secret fixture words".utf8))]), note: nil).document(on: day)
         check(words.contains("# A better preview for text copies in ClipEdge") && words.contains("- Text: yes (4 words · 29 characters)") && words.contains("- Quick Look today: a text card of its words"),
               "a text copy's brief counts its words")
@@ -165,8 +153,6 @@ import AppKit
         let typed = ClipboardPreviewBrief(entry: entry([(ClipboardWebCopies.sketchLike, Data([1])), (type("public.json"), Data("{}".utf8))]), note: nil).document(on: day)
         check(typed.contains("- Quick Look today: `Clipboard.json`, its JSON format, as a typed file") && typed.contains("`public.json` · 2 bytes"), "a typed handoff is named with its file")
     }
-
-    // MARK: Writing
 
     private static func writeChecks() {
         let (vault, root) = makeVault()
@@ -201,8 +187,38 @@ import AppKit
         besideChecks()
     }
 
-    /// A request joins an open ClipEdge brief only; a closed one, or another project
-    /// at the brief's place, is left as found and a dated brief is written beside it.
+    private static func attachmentChecks() {
+        let (vault, root) = makeVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let asker = ClipboardPreviewAsker(vault: vault)
+        let copy = entry(ClipboardWebCopies.appDataOnly)
+        let bytes = Data("Explicit synthetic attachment".utf8)
+        let attachments = [PreviewAttachment(name: "../../a](bad).txt", data: bytes), PreviewAttachment(name: "../../a](bad).txt", data: Data([2]))]
+        guard case .written(let first) = asker.write(copy, note: "**Bold**\n\n- list", attachments: attachments),
+              case .written(let second) = asker.write(copy, note: "Later", attachments: attachments) else { fatalError("FAIL: attachments saved") }
+        let project = first.url.deletingLastPathComponent()
+        let folders = (try? FileManager.default.contentsOfDirectory(at: project, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("attachments-") }) ?? []
+        check(folders.count == 2 && second.appended && second.prompt.hasPrefix(first.prompt), "append preserves previous Markdown and attachments in distinct request folders")
+        check(first.prompt.contains("**Bold**\n\n- list") && !first.prompt.contains("a](bad)"), "formatted ask is preserved; attachment names cannot inject Markdown")
+        for folder in folders {
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            check(files.count == 2 && Set(files.map(\.lastPathComponent)).count == 2, "duplicate names have unique safe paths")
+            check(files.contains { (try? Data(contentsOf: $0)) == bytes }, "only explicit attachment bytes are copied intact")
+            check(files.allSatisfy { second.prompt.contains("(\(folder.lastPathComponent)/\($0.lastPathComponent))") }, "every saved attachment has a local relative Markdown link")
+        }
+        let outside = root.appendingPathComponent("outside", isDirectory: true)
+        try! FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let linked = vault.contract(slug: "text").deletingLastPathComponent()
+        try! FileManager.default.createSymbolicLink(at: linked, withDestinationURL: outside)
+        guard case .failed = asker.write(entry([(.string, Data("invented".utf8))]), note: nil, attachments: attachments) else { fatalError("FAIL: symlink refused") }
+        check((try? FileManager.default.contentsOfDirectory(atPath: outside.path)) == [], "a symlink cannot send an attachment outside its project")
+        let before = second.prompt
+        try! FileManager.default.removeItem(at: second.url)
+        try! FileManager.default.createSymbolicLink(at: second.url, withDestinationURL: outside.appendingPathComponent("AGENTS.md"))
+        guard case .failed = asker.write(copy, note: "Refuse", attachments: attachments) else { fatalError("FAIL: linked contract refused") }
+        check((try? FileManager.default.contentsOfDirectory(at: project, includingPropertiesForKeys: nil).count) == 3 && !before.isEmpty, "failed write creates no additional attachment folder or overwrites prior attachments")
+    }
+
     private static func besideChecks() {
         let open = "---\ntype: project\naliases: [clipedge-preview-iwork]\nstatus: unstarted\nparked: 2026-10-11\n---\n# A brief\n"
         check(ClipboardPreviewAsker.isOpenBrief(open, alias: "clipedge-preview-iwork"), "an unstarted brief with its alias is open")
@@ -248,8 +264,6 @@ import AppKit
         check(joined.appended && joined.url == live && (try? String(contentsOf: live, encoding: .utf8))?.contains("## Request on \(day)") == true, "an active brief takes the request")
     }
 
-    // MARK: Copy prompt
-
     private static func transientCopyChecks() {
         let (vault, root) = makeVault()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -269,8 +283,6 @@ import AppKit
         check(!store.entries.contains { $0.plainText?.contains("clipedge-preview") == true }, "and no entry holds the brief")
     }
 
-    // MARK: The ⌥⌘\ window
-
     private static func windowChecks() {
         check(ClipboardKeymap.window.action(for: askKey) == .ask, "⌥⌘A is the ask")
         check(ClipboardKeymap.window.action(for: key(0, .command, "a")) == nil && ClipboardKeymap.window.action(for: key(0, [.option, .command, .shift], "a")) == nil, "⌘A and ⇧⌥⌘A are not")
@@ -287,28 +299,25 @@ import AppKit
         let history = ClipboardHistoryController(store: store, paster: ClipboardPaster(store: store, environment: .inert),
                                                  previewService: ClipboardPreviewService(materializer: materializer), panel: panel)
         history.prepare = { nil }
-        let view = history.view, form = view.askView
+        let view = history.view
+        var asked: ClipboardEntry?
+        history.onAsk = { item, _ in asked = item }
         func press(_ event: NSEvent) -> Bool { history.handleKey(event) }
         var typingInSearch: Bool { (panel.firstResponder as? NSTextView)?.delegate === view.search }
-        var typingNote: Bool { (panel.firstResponder as? NSTextView)?.delegate === form.note }
 
-        // An ordinary copy: no asker, no button, the key does nothing.
         history.hotKeyPressed()
         check(!view.footer.items.map(\.title).contains { $0.hasPrefix("Ask for a preview") }, "without a maintainer vault the footer has no Ask for a preview")
         view.layoutSubtreeIfNeeded()
-        // Seven buttons since Raw data ⌘I (2026-10-12): they share one row. With their keys in caps
-        // (2026-10-16) the hint no longer fits beside them at 800 points and takes a short row of its own.
         let words = ceil(view.footer.hint.attributed(font: .systemFont(ofSize: 11), color: .labelColor).size().width)
         let buttonsEnd = view.footer.shownButtonFrames.map(\.maxX).max() ?? 0
         check(Set(view.footer.shownButtonFrames.map(\.minY)).count == 1 && view.footer.items.count == 7
-              && view.footer.frame.height == ClipboardHistoryFooter.rowHeight + ClipboardHistoryFooter.hintRowHeight
-              && view.footer.hintFrame.minY >= view.footer.shownButtonFrames.map(\.maxY).max()!
+              && view.footer.frame.height == ClipboardHistoryFooter.rowHeight
+              && view.footer.hintFrame.minX >= buttonsEnd + ClipboardDesign.Gap.separate
               && view.footer.hintFrame.width >= words && view.footer.bounds.contains(view.footer.hintFrame),
-              "its seven buttons share one row, the hint whole beneath them (\(view.footer.hintFrame) for \(words); buttons end \(buttonsEnd) in \(view.footer.bounds.width))")
-        check(press(askKey) && !history.isAsking && form.isHidden && view.showsCard && typingInSearch, "⌥⌘A does nothing there")
+              "its seven buttons share one row with the hint whole beside them (\(view.footer.hintFrame) for \(words); buttons end \(buttonsEnd) in \(view.footer.bounds.width))")
+        check(press(askKey) && asked == nil && view.showsCard && typingInSearch, "⌥⌘A does nothing there")
         history.close()
 
-        // The maintainer copy.
         var opened: [URL] = []
         var asker = ClipboardPreviewAsker(vault: vault, pasteboard: board, open: { opened.append($0) })
         asker.now = { fixedDay }
@@ -316,18 +325,17 @@ import AppKit
         history.hotKeyPressed()
         let items = view.footer.items.map(\.title)
         check(items.last == "Ask for a preview ⌥⌘A" && items.count == 8, "a maintainer copy's footer ends with Ask for a preview and its key (\(items))")
-        // Eight buttons do not fit on one row: the last goes on to a second, every title whole, and the
-        // hint shows whole beside it or on a row of its own.
         func hintShowsWhole(_ moment: String) {
             view.layoutSubtreeIfNeeded()
             let words = ceil(view.footer.hint.attributed(font: .systemFont(ofSize: 11), color: .labelColor).size().width)
             let buttons = view.footer.shownButtonFrames
             check(view.footer.hintFrame.width >= words && view.footer.frame.maxY == view.bounds.maxY && view.flip.frame.maxY <= view.footer.frame.minY
                   && view.footer.bounds.contains(view.footer.hintFrame) && buttons.allSatisfy { view.footer.bounds.insetBy(dx: 8, dy: 0).contains($0) && !$0.intersects(view.footer.hintFrame) }
-                  && Set(buttons.map(\.minY)).count == 2 && view.footer.frame.height >= ClipboardHistoryFooter.rowHeight + ClipboardHistoryFooter.buttonRowStep,
-                  "\(moment), every button shows whole on two rows and the hint “\(view.footer.hintText)” whole beside or under them, the card above the footer (\(view.footer.hintFrame) for \(words))")
+                  && Set(buttons.map(\.minY)).count <= 2 && view.footer.frame.height >= ClipboardHistoryFooter.rowHeight + CGFloat(Set(buttons.map(\.minY)).count - 1) * ClipboardHistoryFooter.buttonRowStep,
+                  "\(moment), every button shows whole on one or two rows and the hint “\(view.footer.hintText)” whole beside or under them, the card above the footer (\(view.footer.hintFrame) for \(words))")
         }
         hintShowsWhole("with eight buttons")
+        paletteVersionChecks(view)
         _ = press(key(51, .command))
         check(view.canvas.armedID != nil && !view.footer.hintText.lowercased().contains("esc"), "⌘⌫ arms the row; the footer explains no Esc")
         hintShowsWhole("while a delete waits")
@@ -337,59 +345,105 @@ import AppKit
         hintShowsWhole("while searching")
         _ = press(key(53))
         check(history.selectedEntry === store.entries[0] && store.entries[0].appData != nil, "the app data is selected")
-        check(press(askKey) && history.isAsking && !form.isHidden && !view.showsCard && typingNote && form.stage == .asking,
-              "⌥⌘A puts the form in the card's place with the keyboard in its field")
-        check(form.shownButtons == ["Write brief ⌘⏎", "Cancel"] && form.note.placeholderString == "What should a better preview show?" && form.note.stringValue.isEmpty,
-              "the form offers Write brief ⌘⏎ and Cancel over an empty field")
-        check(view.footer.items.isEmpty && view.footer.hintText.isEmpty, "the footer defers to the form, explaining nothing about Esc")
-        let editor = panel.firstResponder as! NSTextView
-        check(form.control(form.note, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))) && history.isAsking, "a plain Return in the field writes nothing")
-        check(!form.control(form.note, textView: editor, doCommandBy: #selector(NSResponder.moveRight(_:))), "other field commands are the field's")
-        check(form.control(form.note, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) && !history.isAsking && view.showsCard && typingInSearch,
-              "Esc in the field goes back to the item, with the keyboard in the search")
-        _ = press(askKey)
-        check(form.control(form.note, textView: panel.firstResponder as! NSTextView, doCommandBy: #selector(NSResponder.moveLeft(_:))) && !history.isAsking, "Left in the empty field goes back")
-        _ = press(askKey)
-        form.note.stringValue = "Show the shape."
-        check(!form.performKeyEquivalent(with: key(123)) && history.isAsking, "with words in the field, Left is the field's")
-        check(!form.performKeyEquivalent(with: key(49, [], " ")) && history.isAsking && form.stage == .asking, "Space in the field is a space, not a button")
-        check(form.performKeyEquivalent(with: key(53)) && !history.isAsking, "Esc as a key equivalent goes back too")
-        _ = press(askKey)
-        form.note.stringValue = "Show the shape."
-        check(form.performKeyEquivalent(with: key(36, .command, "\r")) && history.isAsking, "⌘⏎ writes the brief and stays")
-        guard case .written(let record) = form.stage else { fatalError("FAIL: the form shows the written brief") }
-        let file = vault.contract(slug: "fixture")
-        check(record.path == "projects/clipedge-preview-fixture/AGENTS.md" && FileManager.default.fileExists(atPath: file.path)
-              && (try? String(contentsOf: file, encoding: .utf8))?.contains("Show the shape.") == true, "the brief is in the temporary vault with the note")
-        check(form.resultText == "Brief written: projects/clipedge-preview-fixture/AGENTS.md" && form.shownButtons == ["Open in Obsidian ⌘⏎", "Copy prompt ⌥⌘C", "Back"] && form.copiedText == nil,
-              "the form's place names the brief with Open in Obsidian ⌘⏎ and Copy prompt ⌥⌘C")
-        check(panel.firstResponder === form && !typingNote, "the keyboard moves to the form")
-        form.keyDown(with: key(49, [], " "))
-        check(history.isAsking && form.stage == .written(record) && opened.isEmpty && board.string(forType: .string) == nil, "Space does nothing")
-        check(form.performKeyEquivalent(with: key(8, [.option, .command], "с")) && board.string(forType: .string) == record.prompt
-              && board.pasteboardItems?.first?.types.contains(type("org.nspasteboard.TransientType")) == true, "⌥⌘C copies the prompt, marked transient")
-        check(form.copiedText == "Prompt copied. Paste it into a chat; ClipEdge keeps no copy." && history.isAsking, "and says so in place")
-        _ = store.saveNow()
-        check(store.entries.count == 2 && store.entries[0].appData != nil, "the store did not record the prompt")
-        check(form.performKeyEquivalent(with: key(36, .command, "\r")) && opened == [record.obsidianURL] && history.isAsking, "⌘⏎ opens the brief in Obsidian")
-        form.keyDown(with: key(53))
-        check(!history.isAsking && view.showsCard && form.isHidden && typingInSearch && history.selectedEntry === store.entries[0], "Esc returns to the same item")
-        _ = press(askKey)
-        form.keyDown(with: key(36, .command, "\r"))
-        if case .written = form.stage { form.keyDown(with: key(123)) }
-        check(!history.isAsking && view.showsCard, "Left from the result goes back too")
-        let before = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-        check(before.components(separatedBy: "## Request on ").count == 2, "the second ask on the same app appended a request rather than a second project")
+        check(press(askKey) && !history.isVisible && asked === store.entries[0], "Ask releases the palette with its original item")
+        history.show()
+        check(view.showsCard && typingInSearch, "palette reopens for a paste while composing")
+        var pasted = ""
+        history.close()
+        history.prepare = { .init(localPaste: { pasted = board.string(forType: .string) ?? ""; return true }) }
+        history.show()
+        _ = press(key(125))
+        check(press(key(36)) && pasted == "Fixture words" && asked?.appData != nil, "Return pastes into the local target and preserves the subject")
+        history.show()
+        asked = nil
         view.footer.items.last?.action()
-        check(history.isAsking && typingNote, "the footer button opens the form as the key does")
-        history.close()
-        check(!history.isVisible, "closing while asking closes the window")
-        history.hotKeyPressed()
-        check(!history.isAsking && view.showsCard, "the next opening starts on the card")
-        history.close()
+        check(!history.isVisible && asked != nil, "footer also opens the independent request")
     }
 
-    // MARK: The drawer
+    private static func frames(in view: NSView, except skipped: [NSView]) -> [NSRect] {
+        view.subviews.filter { sub in !skipped.contains { $0 === sub } }.flatMap { [$0.frame] + frames(in: $0, except: skipped) }
+    }
+    private static func sameFrames(_ a: [NSRect], _ b: [NSRect]) -> Bool {
+        let tolerance: CGFloat = 0.001
+        return a.count == b.count && zip(a, b).allSatisfy { x, y in
+            [x.minX - y.minX, x.minY - y.minY, x.width - y.width, x.height - y.height].allSatisfy { abs($0) < tolerance }
+        }
+    }
+    private static func segmentedControls(in view: NSView) -> [NSSegmentedControl] {
+        ((view as? NSSegmentedControl).map { [$0] } ?? []) + view.subviews.flatMap(segmentedControls(in:))
+    }
+
+    private static func paletteVersionChecks(_ view: ClipboardHistoryView) {
+        let footer = view.footer, label = footer.versionLabel
+        let restoreSize = view.frame.size, restoreScale = view.frame.width / max(1, view.bounds.width)
+        check(segmentedControls(in: view).count == 1 && segmentedControls(in: view).allSatisfy { Swift.type(of: $0.cell!) == NSSegmentedCell.self },
+              "the palette's one segmented control lets AppKit draw its segment text alone")
+        check(label.superview === footer && label.stringValue == ClipboardVersionCorner.version(Bundle.main.infoDictionary)
+              && label.accessibilityLabel() == ClipboardVersionCorner.spoken(label.stringValue) && label.font?.pointSize == ClipboardDesign.Text.version
+              && !label.acceptsFirstResponder && !label.isSelectable, "the palette's footer carries the 6-point version label, unselectable and out of the key loop")
+        var hintUnder = 0, hintBeside = 0
+        for text in [70.0, 100.0, 175.0] {
+            let scale = CGFloat(text / 100 * ClipboardSizes.textBase)
+            for width in [view.minimumSize.width, 640, 1_200] as [CGFloat] {
+                view.setFrameSize(NSSize(width: width * scale, height: 470 * scale))
+                ClipboardZoom.apply(scale, to: view)
+                view.needsLayout = true; footer.needsLayout = true
+                view.layoutSubtreeIfNeeded()
+                let hint = footer.subviews.first { $0 !== label && $0 is NSTextField && $0.frame == footer.hintFrame }!
+                let beside = footer.hintFrame.maxY <= footer.shownButtonFrames.map(\.maxY).max()! + 1
+                if beside { hintBeside += 1 } else { hintUnder += 1 }
+                let at = "text \(text)%, \(Int(width)) wide, hint \(beside ? "beside" : "under") the buttons"
+                let inset = max(ClipboardDesign.groupInset, ceil(ClipboardDesign.Radius.palette / scale))
+                check(abs(label.frame.maxX - (footer.bounds.maxX - inset)) < 0.5 && label.frame.maxY == footer.bounds.maxY
+                      && footer.frame.maxY == view.bounds.maxY && abs(footer.frame.maxX - view.bounds.maxX) < 0.001,
+                      "\(at): the version sits at the palette's bottom right, clear of its rounded corner (\(label.frame) in \(footer.bounds))")
+                let inView = view.convert(label.frame, from: footer)
+                let others = footer.shownButtonFrames.map { view.convert($0, from: footer) } + [view.convert(footer.hintFrame, from: footer),
+                              view.canvas.enclosingScrollView!.frame, view.search.frame, view.tabs.frame, view.selectButton.frame, view.publishControl.frame]
+                check(others.allSatisfy { !$0.intersects(inView) } && (view.flip.isHidden || !view.flip.frame.intersects(inView)),
+                      "\(at): it touches no button, hint or list")
+                if !beside {
+                    check(abs(footer.hintFrame.maxX - (label.frame.minX - ClipboardDesign.Gap.related)) < 0.5,
+                          "\(at): the right-aligned hint ends 8 points short of the version")
+                }
+                let withLabel = frames(in: view, except: [label, hint]), hintWith = footer.hintFrame
+                label.removeFromSuperview()
+                view.needsLayout = true; footer.needsLayout = true
+                view.layoutSubtreeIfNeeded()
+                check(sameFrames(frames(in: view, except: [label, hint]), withLabel) && (!beside || footer.hintFrame == hintWith),
+                      "\(at): nothing else moves or resizes for the version label")
+                footer.addSubview(label)
+            }
+        }
+        let lone = ClipboardHistoryFooter()
+        lone.items = footer.items
+        lone.hint = footer.hint + " · " + footer.hint
+        for width in stride(from: CGFloat(360), through: 1_400, by: 40) {
+            lone.frame = NSRect(x: 0, y: 0, width: width, height: lone.preferredHeight(for: width))
+            lone.needsLayout = true
+            lone.layoutSubtreeIfNeeded()
+            let buttons = lone.shownButtonFrames, version = lone.versionLabel.frame
+            let beside = lone.hintFrame.maxY <= buttons.map(\.maxY).max()! + 1
+            if beside { hintBeside += 1; continue }
+            hintUnder += 1
+            check(abs(lone.hintFrame.maxX - (version.minX - ClipboardDesign.Gap.related)) < 0.5 && !lone.hintFrame.intersects(version)
+                  && buttons.allSatisfy { !$0.intersects(version) } && version.maxY == lone.bounds.maxY,
+                  "\(Int(width)) wide with the hint under the buttons, it ends 8 points short of the version (\(lone.hintFrame), \(version))")
+            let withLabel = lone.shownButtonFrames
+            lone.versionLabel.removeFromSuperview()
+            lone.needsLayout = true
+            lone.layoutSubtreeIfNeeded()
+            check(lone.shownButtonFrames == withLabel && lone.frame.height == lone.preferredHeight(for: width)
+                  && lone.hintFrame.maxX == lone.bounds.maxX - ClipboardDesign.groupInset,
+                  "\(Int(width)) wide: only the hint's right end gives way to the version; buttons and footer height stay")
+            lone.addSubview(lone.versionLabel)
+        }
+        check(hintUnder > 0 && hintBeside > 0, "the checks cover a footer with its hint beside the buttons (\(hintBeside)) and under them (\(hintUnder))")
+        view.setFrameSize(restoreSize)
+        ClipboardZoom.apply(restoreScale, to: view)
+        view.needsLayout = true; footer.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+    }
 
     private static func drawerChecks() {
         let (vault, root) = makeVault()
@@ -401,7 +455,6 @@ import AppKit
         let drawer = ClipboardDrawerController(store: store, magnetController: magnet,
                                                panel: DrawerTestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true), defaults: nil)
         defer { drawer.stop(); store.stop(); board.releaseGlobally() }
-        // A card's help lists ⌥⌘A from its container's own asker, so the two cannot disagree.
         let listed = ClipboardPreviewAsker(vault: vault, pasteboard: board, open: { _ in })
         check(!ClipboardTileTooltip.rows(.drawer, asker: nil).contains { $0.0 == "Ask for a preview" } && !ClipboardTileTooltip.legendText(.drawer, asker: nil).contains("⌥⌘A"), "an ordinary copy's tile help has no such key")
         check(ClipboardTileTooltip.rows(.drawer, asker: listed).last! == ("Ask for a preview", "⌥⌘A") && ClipboardTileTooltip.legendText(.drawer, asker: listed).hasSuffix("Ask for a preview ← ⌥⌘A"), "a maintainer copy's tile help lists it")
@@ -410,7 +463,7 @@ import AppKit
         check(!cardsHelp().isEmpty && cardsHelp().allSatisfy { !$0.contains("Ask for a preview") }, "without an asker, the drawer's cards say nothing of ⌥⌘A")
         drawer.browser.layoutSubtreeIfNeeded()
         check(drawer.browser.canvas.selected?.entry.appData != nil, "the app data is selected")
-        check(!drawer.handleDrawerKey(askKey) && !drawer.askPopover.isVisible, "without a maintainer vault ⌥⌘A is not the drawer's")
+        check(!drawer.handleDrawerKey(askKey) && drawer.isVisible, "without a maintainer vault ⌥⌘A is not the drawer's")
         var asker = ClipboardPreviewAsker(vault: vault, pasteboard: board, open: { _ in })
         asker.now = { fixedDay }
         drawer.previewAsker = asker
@@ -418,39 +471,9 @@ import AppKit
         drawer.previewAsker = nil
         check(cardsHelp().allSatisfy { !$0.contains("Ask for a preview") }, "and taking it away takes the key from their help")
         drawer.previewAsker = asker
-        check(drawer.handleDrawerKey(askKey) && drawer.askPopover.isVisible, "with one, ⌥⌘A opens the ask beside the drawer")
-        let form = drawer.askPopover.view
-        check(form.stage == .asking && form.entry?.id == store.entries[0].id && form.frame.width == ClipboardPreviewAskPopover.width, "the panel holds the form for the selected tile")
-        let screen = NSScreen.main!.visibleFrame
-        let frame = drawer.askPopover.frame
-        check(screen.contains(frame) && !frame.intersects(drawer.bodyFrame!) && abs(frame.midY - drawer.browser.screenFrame(for: store.entries[0].id)!.midY) <= frame.height / 2 + 1,
-              "beside the drawer, level with the tile, inside the display (\(frame) vs \(drawer.bodyFrame!))")
-        check(drawer.contains(NSPoint(x: frame.midX, y: frame.midY)) && !drawer.allowsAutomaticHiding, "the drawer counts the form as its own and stays open")
-        let heightAsking = frame.height
-        form.note.stringValue = "Show the shape."
-        check(form.performKeyEquivalent(with: key(36, .command, "\r")) && drawer.askPopover.isVisible, "⌘⏎ writes the brief and the panel stays")
-        guard case .written(let record) = form.stage else { fatalError("FAIL: the drawer's form shows the written brief") }
-        check(record.path == "projects/clipedge-preview-fixture/AGENTS.md" && FileManager.default.fileExists(atPath: vault.contract(slug: "fixture").path), "the brief is in the temporary vault")
-        check(drawer.askPopover.frame.height == form.fittingHeight(width: ClipboardPreviewAskPopover.width) && drawer.askPopover.frame.height != heightAsking,
-              "the panel follows the form's new height")
-        // Three buttons do not fit one 320-point row: they wrap, and the panel reaches the last row.
-        func buttonsInside(_ moment: String) {
-            form.layoutSubtreeIfNeeded()
-            let shown = form.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
-            check(shown.count == 3 && shown.allSatisfy { $0.frame.maxX <= form.bounds.width - 16 && $0.frame.minX >= 16 } && shown.map(\.frame.maxY).max()! + 14 == drawer.askPopover.frame.height,
-                  "\(moment), every button sits inside the panel's width, and the panel's height reaches the last row (\(shown.map { NSStringFromRect($0.frame) }))")
-        }
-        buttonsInside("once written")
-        check(form.performKeyEquivalent(with: key(8, [.option, .command], "с")) && form.copiedText != nil && drawer.askPopover.isVisible, "⌥⌘C copies the prompt in the drawer too")
-        check(drawer.askPopover.frame.height == form.fittingHeight(width: ClipboardPreviewAskPopover.width), "the panel grows to the copied line")
-        buttonsInside("after Copy prompt")
-        let copiedLabel = form.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == form.copiedText }!
-        check(copiedLabel.frame.height >= copiedLabel.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: copiedLabel.frame.width, height: 10_000)).height && form.bounds.contains(copiedLabel.frame),
-              "the copied line wraps to its words rather than being cut short (\(copiedLabel.frame))")
-        check(form.performKeyEquivalent(with: key(53)) && !drawer.askPopover.isVisible && drawer.allowsAutomaticHiding, "Esc closes the form and gives the drawer back")
-        check(drawer.handleDrawerKey(askKey) && drawer.askPopover.isVisible, "it can open again")
-        drawer.hide(animated: false)
-        check(!drawer.askPopover.isVisible, "hiding the drawer closes it")
+        var asked: ClipboardEntry?
+        drawer.onAsk = { item, _ in asked = item }
+        check(drawer.handleDrawerKey(askKey) && !drawer.isVisible && asked === store.entries[0], "drawer hands off the selected copy and closes")
     }
 }
 

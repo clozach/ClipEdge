@@ -1,19 +1,15 @@
 import AppKit
 
-/// Screen-space attachment, independent of the pointer and the hovered row.
 struct ClipboardDrawerPreviewAnchor: Equatable {
     let drawer: NSRect
     let screen: NSRect
     let edge: ClipboardDockEdge
-    /// Quick Look's size beside the drawer at a preview size of 100%.
     static let preferredSize = NSSize(width: 640, height: 520)
     private static let gap: CGFloat = 8
-    /// Quick Look's size here: `preferredSize` at the preview size (Settings, 2026-10-16), as the space allows.
     var previewScale: CGFloat = 1
 
     var frame: NSRect { frame(fitting: NSSize(width: Self.preferredSize.width * previewScale, height: Self.preferredSize.height * previewScale)) }
 
-    /// A smaller companion (Send to) takes the same side, level with one row.
     func frame(fitting preferred: NSSize, centeredAtY rowY: CGFloat? = nil) -> NSRect {
         let usable = screen.insetBy(dx: 8, dy: 8)
         let left = NSRect(x: usable.minX, y: usable.minY,
@@ -27,8 +23,6 @@ struct ClipboardDrawerPreviewAnchor: Equatable {
         case .left: region = right
         case .right: region = left
         case .top:
-            // A short display may have too little room below a top drawer.
-            // Prefer below on ties, otherwise use the side with more preview area.
             region = [below, left, right].reduce(below) { best, candidate in
                 capacity(candidate, preferred) > capacity(best, preferred) ? candidate : best
             }
@@ -47,7 +41,6 @@ struct ClipboardDrawerPreviewAnchor: Equatable {
         return NSRect(x: floor(x), y: floor(y), width: floor(size.width), height: floor(size.height))
     }
 
-    /// The narrow gap is traversable without counting as leaving the drawer.
     func contains(_ point: NSPoint) -> Bool {
         frame.insetBy(dx: -Self.gap, dy: -Self.gap).contains(point)
     }

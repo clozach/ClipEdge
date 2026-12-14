@@ -2,57 +2,67 @@ import Foundation
 import Darwin
 
 extension PublishController.Environment {
-    @MainActor static func live(bundle: Bundle = .main) -> Self {
+    @MainActor static func live(bundle: Bundle = .main, configuration: ReleaseConfiguration = .clipEdge) -> Self {
         let info = bundle.infoDictionary ?? [:]
-        return configured(info: info)
+        return configured(info: info, configuration: configuration)
     }
 
-    @MainActor static func configured(info: [String: Any], fileExists: (String) -> Bool = FileManager.default.isReadableFile) -> Self {
-        guard info["ClipEdgePublisherEnabled"] as? Bool == true, info["ClipEdgeUpdateFeed"] == nil else {
+    @MainActor static func configured(info: [String: Any], configuration: ReleaseConfiguration = .clipEdge, fileExists: (String) -> Bool = FileManager.default.isReadableFile) -> Self {
+        guard info[configuration.infoPrefix + "PublisherEnabled"] as? Bool == true else {
             return Self(fingerprint: nil, execute: { _, _ in
                 throw PublishFailure.message("This copy does not publish releases.")
             })
         }
-        guard let capability = PublishCapability.resolve(info: info, fileExists: fileExists) else {
+        guard info[configuration.infoPrefix + "UpdateFeed"] == nil else {
             return Self(fingerprint: nil, execute: { _, _ in Data() }, setupFailure:
-                "This maintainer copy cannot find its release helper or build identity. Restore the ClipEdge source folder, then rebuild and reopen ClipEdge. Its published status is unknown.")
+                "This maintainer copy also names the public update feed, so it cannot publish or rebuild. Build \(configuration.productName) again with its maintainer build script, then reopen it. Its published status is unknown.")
         }
-        return Self(fingerprint: capability.fingerprint, execute: { arguments, progress in
+        guard let capability = PublishCapability.resolve(info: info, configuration: configuration, fileExists: fileExists) else {
+            return Self(fingerprint: nil, execute: { _, _ in Data() }, setupFailure:
+                "This maintainer copy cannot find its release helper or build identity. Restore the \(configuration.productName) source folder, then rebuild and reopen \(configuration.productName). Its published status is unknown.")
+        }
+        return Self(fingerprint: capability.fingerprint, productName: configuration.productName, execute: { arguments, progress in
             try await PublishProcess.run(tool: capability.tool, arguments: arguments,
-                timeout: arguments.first == "status" ? 45 : 1_200, progress: progress)
+                limit: PublishProcess.limit(for: arguments.first), progress: progress)
         })
     }
 }
 
-struct PublishCapability: Equatable {
-    var fingerprint: String
-    var tool: URL
-
-    static func resolve(info: [String: Any], fileExists: (String) -> Bool = FileManager.default.isReadableFile) -> Self? {
-        guard info["ClipEdgePublisherEnabled"] as? Bool == true,
-              info["ClipEdgeUpdateFeed"] == nil,
-              let fingerprint = info["ClipEdgeContentFingerprint"] as? String, PublishReply.isFingerprint(fingerprint),
-              let path = info["ClipEdgePublisherTool"] as? String, path.hasPrefix("/"),
-              path.hasSuffix("/projects/clipedge/src/tools/publisher.sh"),
-              !path.contains("/../"), !path.contains("/./"), fileExists(path) else { return nil }
-        return Self(fingerprint: fingerprint, tool: URL(fileURLWithPath: path))
-    }
-}
-
-/// Runs only the helper named by the maintainer build, never a shell command assembled from text.
 enum PublishProcess {
-    /// prepare and publish report progress; status is quick and reports nothing.
+    static let pollSeconds = 0.2
+    static let killGraceSeconds = 5.0
+
+    static func limit(for command: String?) -> PublishWatch.Limit {
+        switch command {
+        case "status": return .total(PublishLimits.statusSeconds)
+        case "rebuild": return .total(PublishLimits.rebuildSeconds)
+        default: return .stall(silence: PublishLimits.silentSeconds, ceiling: PublishLimits.ceilingSeconds)
+        }
+    }
+
     static func run(tool: URL, arguments: [String], timeout: TimeInterval,
+                    progress: PublishProgressSink? = nil) async throws -> Data {
+        try await run(tool: tool, arguments: arguments, limit: .total(timeout), progress: progress)
+    }
+
+    static func run(tool: URL, arguments: [String], limit: PublishWatch.Limit,
                     progress: PublishProgressSink? = nil) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                do { continuation.resume(returning: try runBlocking(tool: tool, arguments: arguments, timeout: timeout, progress: progress)) }
+                do { continuation.resume(returning: try runBlocking(tool: tool, arguments: arguments, limit: limit, progress: progress)) }
                 catch { continuation.resume(throwing: error) }
             }
         }
     }
 
-    private static func runBlocking(tool: URL, arguments: [String], timeout: TimeInterval,
+    static func statusCommand(tool: URL, arguments: [String]) -> String? {
+        guard let flag = arguments.firstIndex(of: "--running-fingerprint"), arguments.indices.contains(flag + 1),
+              PublishCapability.isFingerprint(arguments[flag + 1]) else { return nil }
+        let quoted = "'" + tool.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return "/bin/bash \(quoted) status --running-fingerprint \(arguments[flag + 1])"
+    }
+
+    private static func runBlocking(tool: URL, arguments: [String], limit: PublishWatch.Limit,
                                     progress: PublishProgressSink?) throws -> Data {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("ClipEdge-publish-" + UUID().uuidString)
@@ -68,21 +78,20 @@ enum PublishProcess {
         let output = try FileHandle(forWritingTo: outputURL)
         let errors = try FileHandle(forWritingTo: errorURL)
         defer { try? output.close(); try? errors.close() }
-        // Telemetry is best effort: without a readable progress file the helper simply isn't asked for one.
+        let command = arguments.first
+        let diagnostic = statusCommand(tool: tool, arguments: arguments)
         var arguments = arguments
-        var poller: ProgressPoller?
-        if let progress, let command = arguments.first, PublishProgressEvent.commands.contains(command) {
+        var reader: PublishProgressReader?
+        if progress != nil, let command, PublishProgressEvent.commands.contains(command) {
             let progressURL = folder.appendingPathComponent("progress.jsonl")
             if fm.createFile(atPath: progressURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) {
-                let reader = PublishProgressReader(url: progressURL, command: command)
-                if reader.isReadable {
+                let candidate = PublishProgressReader(url: progressURL, command: command)
+                if candidate.isReadable {
                     arguments += ["--progress-file", progressURL.path]
-                    poller = ProgressPoller(reader: reader, sink: progress)
+                    reader = candidate
                 }
             }
         }
-        // Runs before the folder is removed and before the reply returns, so the last events arrive first.
-        defer { poller?.finish() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [tool.path] + arguments
@@ -96,70 +105,83 @@ enum PublishProcess {
         process.standardOutput = output
         process.standardError = errors
         try process.run()
-        poller?.start()
-        let deadline = DispatchWorkItem {
-            if process.isRunning {
-                process.terminate()
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
-                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                }
-            }
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: deadline)
+        let watcher = ProcessWatcher(process: process, reader: reader, sink: progress,
+                                     limit: reader == nil ? .total(limit.ceiling) : limit)
+        watcher.start()
         process.waitUntilExit()
-        deadline.cancel()
+        let watch = watcher.finish()
+        if let stopped = failure(watch, command: command, diagnostic: diagnostic) {
+            throw PublishFailure.message(stopped)
+        }
         if process.terminationReason == .uncaughtSignal {
-            throw PublishFailure.message("The release helper stopped or took too long. Check the latest release, then try again.")
+            throw PublishFailure.message(sentence("The release helper stopped unexpectedly (signal \(process.terminationStatus)).", diagnostic))
         }
         let size = (try fm.attributesOfItem(atPath: outputURL.path)[.size] as? NSNumber)?.intValue ?? 0
-        guard size <= 524_288 else { throw PublishFailure.message("The release helper returned too much output.") }
+        guard size <= PublishLimits.reply else { throw PublishFailure.message("The release helper returned too much output.") }
         let response = try Data(contentsOf: outputURL)
-        // Error replies carry a concise JSON message. Keep raw build logs out of native dialogs.
         if !response.isEmpty {
             let reply = (try? JSONSerialization.jsonObject(with: response)) as? [String: Any]
             guard process.terminationStatus == 0 || reply?["kind"] as? String == "error" else {
-                throw PublishFailure.message("The release helper failed (exit \(process.terminationStatus)). Check the release before trying again.")
+                throw PublishFailure.message(sentence("The release helper failed (exit \(process.terminationStatus)). Check the release before trying again.", diagnostic))
             }
             return response
         }
-        throw PublishFailure.message("The release helper stopped without a response (exit \(process.terminationStatus)). Run tools/publisher.sh status from the ClipEdge source folder to diagnose it.")
+        throw PublishFailure.message(sentence("The release helper stopped without a response (exit \(process.terminationStatus)).", diagnostic))
     }
 }
 
-/// Polls the progress file about five times a second on its own queue and
-/// hands decoded events to the main actor in batches.
-private final class ProgressPoller {
-    private let queue = DispatchQueue(label: "local.codex.ClipEdge.publish-progress", qos: .utility)
-    private let reader: PublishProgressReader
-    private let sink: PublishProgressSink
+private final class ProcessWatcher {
+    private let queue = DispatchQueue(label: "local.codex.ClipEdge.publish-watch", qos: .utility)
+    private let process: Process
+    private let reader: PublishProgressReader?
+    private let sink: PublishProgressSink?
+    private let limit: PublishWatch.Limit
+    private var watch: PublishWatch
     private var timer: DispatchSourceTimer?
 
-    init(reader: PublishProgressReader, sink: @escaping PublishProgressSink) {
+    init(process: Process, reader: PublishProgressReader?, sink: PublishProgressSink?, limit: PublishWatch.Limit) {
+        self.process = process
         self.reader = reader
         self.sink = sink
+        self.limit = limit
+        watch = .begin(at: Date())
     }
 
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.2, repeating: 0.2, leeway: .milliseconds(40))
-        timer.setEventHandler { [weak self] in self?.deliver() }
+        timer.schedule(deadline: .now() + PublishProcess.pollSeconds, repeating: PublishProcess.pollSeconds, leeway: .milliseconds(40))
+        timer.setEventHandler { [weak self] in self?.poll() }
         timer.resume()
         self.timer = timer
     }
 
-    /// The final drain waits for any poll in flight, then reads what is left.
-    func finish() {
+    func finish() -> PublishWatch {
         timer?.cancel()
-        queue.sync {
+        return queue.sync {
             deliver()
-            reader.close()
+            reader?.close()
+            return watch
+        }
+    }
+
+    private func poll() {
+        deliver()
+        guard !watch.isStopped else { return }
+        let next = watch.next(.tick(Date()), limit: limit)
+        guard next.isStopped, process.isRunning else { return }
+        watch = next
+        process.terminate()
+        let process = self.process
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + PublishProcess.killGraceSeconds) {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
     }
 
     private func deliver() {
+        guard let reader, let sink else { return }
         let events = reader.poll()
-        guard !events.isEmpty else { return }
-        let sink = self.sink
+        guard let last = events.last else { return }
+        watch = watch.next(.activity(Date(), step: last.isDone ? nil : last.label), limit: limit)
         DispatchQueue.main.async { MainActor.assumeIsolated { for event in events { sink(event) } } }
     }
 }

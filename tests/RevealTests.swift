@@ -83,62 +83,74 @@ import AppKit
 
     private static func testNativeControls() {
         let settings = ClipboardRevealSettings(defaults: nil)
-        let controller = ClipboardRevealSettingsController(settings: settings)
+        let controller = ClipboardRevealSettingsController(settings: settings, screenFrame: { NSRect(x: 0, y: 0, width: 2_000, height: 4_000) })
         let content = controller.window!.contentView!
+        let c = controller.controls
         func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
         let controls = descendants(content)
-        let popup = controls.compactMap { $0 as? NSPopUpButton }.first!
-        let delay = controls.compactMap { $0 as? ClipboardTuner }.first { $0.spec.label == "Hover delay" }!
-        let dismissal = controls.compactMap { $0 as? ClipboardTuner }.first { $0.spec.label == "Maximum close delay" }!
-        let recorder = controls.compactMap { $0 as? ClipboardShortcutRecorder }.first!
-        check(popup.numberOfItems == 3 && popup.accessibilityLabel() == "Reveal mode", "all modes are exposed accessibly")
-        check(!delay.isEnabled && !delay.isHiddenOrHasHiddenAncestor, "delay stays visible but dimmed in instant mode")
-        popup.selectItem(at: 1)
-        _ = popup.sendAction(popup.action, to: popup.target)
-        check(settings.mode == .delayed && delay.isEnabled, "native mode control writes through immediately")
+        let delay = c.delayTuner, dismissal = c.dismissalTuner
+        check(!controls.contains { $0 is NSPopUpButton } && controls.compactMap { $0 as? NSButton }.allSatisfy { $0 is ClipboardButton || $0.superview is ClipboardTunerMagnet },
+              "Settings shows pictures, switches, fields and ClipEdge buttons: no pop-up menu or checkbox is left")
+        check(c.edge.tiles.map(\.name) == ["Tab", "No tab", "Off"] && c.opensOn.tiles.map(\.name) == ["Touch", "Pause", "Click"]
+              && c.sources.tiles.map(\.name) == ["Copy", "Drawer", "Palette"], "the three pictograph choices are named in a word or two")
+        check(c.edge.accessibilityRole() == .radioGroup && c.edge.accessibilityLabel() == "Edge" && c.edge.tiles.allSatisfy { $0.accessibilityRole() == .radioButton }
+              && c.sources.tiles.allSatisfy { $0.accessibilityRole() == .checkBox } && c.paletteButton.tiles[0].accessibilityRole() == .button,
+              "VoiceOver hears a radio group of radio buttons, checkboxes for the magnets and a button for the Palette")
+        check(c.edge.tiles.allSatisfy { !($0.accessibilityHelp() ?? "").isEmpty } && c.edge.tiles[0].accessibilityValue() as? Int == 1
+              && c.opensOn.tiles[0].accessibilityValue() as? Int == 1, "each picture tells its story to VoiceOver, and the chosen one says so")
+        check(!delay.isEnabled && !delay.isHiddenOrHasHiddenAncestor, "the pause stays visible but dimmed when the drawer opens on touch")
+        _ = c.opensOn.tiles[1].accessibilityPerformPress()
+        check(settings.mode == .delayed && delay.isEnabled && c.opensOn.tiles[1].isChosen && !c.opensOn.tiles[0].isChosen, "choosing Pause writes through at once")
         delay.submit(1.2)
-        check(settings.delaySeconds == 1.2, "the hover delay field changes the preference")
-        check(delay.entry.accessibilityValue() == "1.2s" && delay.entry.accessibilityLabel() == "Hover delay in seconds", "delay value is announced with its unit")
-        popup.selectItem(at: 2)
-        _ = popup.sendAction(popup.action, to: popup.target)
-        check(settings.mode == .click && !delay.isEnabled, "click mode dims the unused delay")
-        check(popup.nextKeyView === delay.keyView && delay.keyView.nextKeyView === dismissal.keyView && dismissal.keyView.nextKeyView?.accessibilityLabel() == "Opening duration in milliseconds",
-              "settings controls form a keyboard loop that reaches the drawer-motion fields after the close delay")
-        check(controls.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Drawer motion" }, "Settings has a Drawer motion section")
+        check(settings.delaySeconds == 1.2, "the pause field changes the preference")
+        check(delay.entry.accessibilityValue() == "1.2s" && delay.entry.accessibilityLabel() == "Pause in seconds", "the pause is announced with its unit")
+        controller.window!.makeFirstResponder(c.opensOn)
+        c.opensOn.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                                   characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124)!)
+        check(settings.mode == .click && !delay.isEnabled && c.opensOn.active == 2, "→ moves the choice to Click, which dims the unused pause")
+        check(c.opensOn.nextKeyView === c.infos.opensOn && c.infos.opensOn.nextKeyView === delay.keyView && delay.keyView.nextKeyView === dismissal.keyView
+              && dismissal.keyView.nextKeyView === c.infos.closeDelay && c.infos.closeDelay.nextKeyView?.accessibilityLabel() == "Slide-in time in milliseconds",
+              "Tab goes Opens on, its ⓘ, the pause, the close delay and its ⓘ, then the slides")
         check(controls.compactMap { $0 as? NSTextField }.filter(\.isEditable).map { $0.accessibilityLabel() } ==
-              ["Hover delay in seconds", "Maximum close delay in seconds", "Opening duration in milliseconds", "Closing duration in milliseconds",
+              ["Pause in seconds", "Close delay in seconds", "Slide-in time in milliseconds", "Slide-out time in milliseconds",
                "Text size in percent", "Thumbnail size in percent", "Preview size in percent"],
-              "seven numbers, the two delays, opening before closing, then the three sizes, each accessibly named")
-        let motionReset = controls.compactMap { $0 as? ClipboardKeyedButton }.first { $0.keyedTitle.plain == "Reset ⌥⌘R" }
-        check(motionReset?.keyEquivalent == "r" && motionReset?.keyEquivalentModifierMask == [.option, .command], "Drawer motion has a Reset button carrying its chord")
+              "seven numbers, the pause and close delay, slide in before slide out, then the three sizes, each accessibly named")
+        let reset = c.reset
+        check(reset.keyEquivalent == "r" && reset.keyEquivalentModifierMask == [.option, .command] && reset.shortcutKey?.shown == "⌥⌘R" && reset.name.isEmpty,
+              "Reset is a picture carrying ⌥⌘R as its tip")
+        check(reset.isEnabled, "with the pause changed, Reset has something to do")
         dismissal.submit(2.4)
         check(settings.dismissalDelaySeconds == 2.4 && dismissal.entry.accessibilityValue() == "2.4s", "the close delay field writes through, announced with its unit")
+        let row = c.quickLookShortcut, recorder = row.recorder
         var requested: ClipboardShortcut?
         controller.onShortcutChange = { requested = $0; return -9878 }
         let candidate = ClipboardShortcut(keyCode: 40, modifiers: [.control, .option])!
         recorder.onRecord?(candidate)
-        check(requested == candidate && settings.quickLookShortcut == .defaultQuickLook, "conflicting shortcut does not alter preference")
-        check(controls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("unchanged") }, "registration conflict is explained inline")
+        check(requested == candidate && settings.quickLookShortcut == .defaultQuickLook, "a refused shortcut does not alter the preference")
+        check(row.label.stringValue == "Taken by another app" && row.label.textColor == .systemRed && row.label.toolTip?.contains("unchanged") == true,
+              "the refusal shows in the row's own label, in four words, the detail on hover")
         controller.onShortcutChange = { _ in noErr }
         recorder.onRecord?(candidate)
-        check(settings.quickLookShortcut == candidate && recorder.shortcut == candidate, "accepted shortcut changes preference and recorder")
+        check(settings.quickLookShortcut == candidate && recorder.shortcut == candidate && row.label.stringValue == "Quick Look" && row.resetButton.isEnabled,
+              "an accepted shortcut changes preference and recorder, puts the row's name back and offers its default again")
         content.layoutSubtreeIfNeeded()
-        let magnets = controls.compactMap { $0 as? NSButton }.first { $0.title == "Show cursor magnets" }!
-        let magnetsNote = controls.compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("A magnet shows") }!
-        for control in [popup, delay, dismissal, recorder, magnets, magnetsNote] {
+        for control in [c.edge, c.opensOn, delay, dismissal, recorder, c.magnetSwitch, c.sources, c.paletteButton, c.reset] as [NSView] {
             let frame = control.convert(control.bounds, to: content)
-            check(!control.hasAmbiguousLayout && frame.width > 0 && frame.height > 0 && content.bounds.contains(frame), "settings control has nonempty, unambiguous in-window bounds")
+            check(!control.hasAmbiguousLayout && frame.width > 0 && frame.height > 0 && content.bounds.contains(frame),
+                  "\(type(of: control)) has nonempty, unambiguous in-window bounds (\(frame) in \(content.bounds))")
         }
-        // Every opening starts with an empty search (2026-10-10), so there is no Reopen setting.
-        check(controls.compactMap { $0 as? NSPopUpButton }.map { $0.accessibilityLabel() } == ["Reveal mode"] &&
-              !controls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.localizedCaseInsensitiveContains("reopen") },
-              "Settings no longer offers Reopen on the last search")
-        let drawerRecorder = controls.compactMap { $0 as? ClipboardShortcutRecorder }.first { $0.actionName == "Show / Hide Clipboard" }!
-        check(recorder.nextKeyView?.nextKeyView === drawerRecorder && drawerRecorder.nextKeyView?.nextKeyView === magnets, "the shortcut controls lead to the magnet switch")
-        let stack = controls.compactMap { $0 as? NSStackView }.first!
-        check(abs(content.bounds.height - (ceil(stack.fittingSize.height) + 44)) <= 1 &&
-              controller.window!.frame.height <= (NSScreen.main ?? NSScreen.screens[0]).visibleFrame.height,
-              "the window fits its controls without the row and is no taller than the display")
+        let words = ClipboardSettingsText.rowLabels + ClipboardSettingsText.groups
+        check(words.allSatisfy { $0.split(separator: " ").count <= 4 } && words.filter { $0.split(separator: " ").count >= 4 }.count <= 1,
+              "every label is one to four words, nearly all under four (\(words.filter { $0.split(separator: " ").count >= 4 }))")
+        let shown = controls.compactMap { $0 as? NSTextField }.filter { !$0.isEditable && !$0.isHiddenOrHasHiddenAncestor && !$0.stringValue.isEmpty }
+            .filter { !["updates.status", "settings.version"].contains($0.accessibilityIdentifier()) }
+        check(shown.allSatisfy { $0.stringValue.split(separator: " ").count <= 4 }, "no visible label runs past four words (\(shown.map(\.stringValue).filter { $0.split(separator: " ").count > 4 }))")
+        check(!(shown.map(\.stringValue) + Mirror(reflecting: ClipboardSettingsText.Info.self).children.compactMap { $0.value as? String })
+            .contains { $0.localizedCaseInsensitiveContains("esc") || $0.localizedCaseInsensitiveContains("click outside") },
+              "no text explains Esc or a click outside")
+        check(c.infoButtons.count == 6 && c.infoButtons.allSatisfy { $0.accessibilityRole() == .button && $0.accessibilityHelp() == $0.text },
+              "six ⓘ hold the long explanations, each read by VoiceOver as its help")
+        check(abs(content.bounds.height - controller.documentHeight) <= 1, "the window fits its controls (\(content.bounds.height), document \(controller.documentHeight))")
         check(controller.makeMenuItem(keyEquivalent: ",").keyEquivalent == ",", "settings supports the standard menu shortcut")
     }
 
@@ -190,7 +202,11 @@ import AppKit
         check(header.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "ClipEdge" }, "header identifies the drawer")
         check(header.settingsButton.keyEquivalent == "," && header.settingsButton.keyEquivalentModifierMask == .command, "header gear exposes Command-comma")
         check(header.settingsButton.accessibilityLabel() == "Settings, comma" && header.settingsButton.toolTip == "Settings ← ,", "header gear names Settings and its key, \",\"")
-        check(header.settingsButton.showsBorderOnlyWhileMouseInside, "header settings button exposes a hover border")
+        let gearButton = header.settingsButton
+        gearButton.hover(true)
+        let hovered = gearButton.groundColor
+        gearButton.hover(false)
+        check(hovered != gearButton.groundColor && gearButton.shortcutKey != nil, "the header gear answers hover with its ground and shows its key as a tip")
         var opens = 0
         header.onSettings = { opens += 1 }
         _ = header.settingsButton.sendAction(header.settingsButton.action, to: header.settingsButton.target)
@@ -210,11 +226,11 @@ import AppKit
         check(opens == 2, "drawer routes header gear to existing Settings")
         let gear = drawer.header.settingsButton, publish = drawer.header.publishControl, cards = drawer.browser
         let select = cards.selectButton
-        check(cards.currentTab != ClipboardBrowserTab.images && cards.tabs.nextKeyView === select && select.nextKeyView === gear && gear.nextKeyView === cards.search,
-              "header gear joins the browser keyboard loop after the tabs and Select, which took Clear…'s place")
+        check(cards.currentTab != ClipboardBrowserTab.images && cards.tabs.nextKeyView === select && select.nextKeyView === cards.list.pinsButton && cards.list.pinsButton.nextKeyView === gear && gear.nextKeyView === cards.search,
+              "header gear joins the browser keyboard loop after the tabs, Select and Pins only")
         cards.choose(ClipboardBrowserTab.images)
-        check(cards.tabs.nextKeyView === cards.zoom && cards.zoom.nextKeyView === select && select.nextKeyView === gear,
-              "under Images, the zoom comes between the tabs and Select, then the gear")
+        check(cards.tabs.nextKeyView === cards.zoom && cards.zoom.nextKeyView === select && select.nextKeyView === cards.list.pinsButton && cards.list.pinsButton.nextKeyView === gear,
+              "under Images, the zoom comes between the tabs and Select, then Pins only and the gear")
         cards.choose(ClipboardBrowserTab.all)
         publish.apply(PublishState.different(PublishDifference(latestVersion: "2.3", detail: "Fixture")).presentation)
         drawer.header.layoutSubtreeIfNeeded()

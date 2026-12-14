@@ -1,9 +1,5 @@
 import AppKit
 
-/// History kept by storage (Al, 2026-10-16): the store folder on disk, the move from the old single
-/// file, the budget of 1% of free space, the ceiling, a picture's text read once, and the floppy
-/// warning in both containers. Temporary folders, named boards and made-up bytes only; the disk's
-/// size and free space are the tests' own.
 @main enum StorageTests {
     static var count = 0
     static func check(_ value: @autoclosure () -> Bool, _ why: String) { count += 1; guard value() else { fatalError("FAIL: \(why)") } }
@@ -33,14 +29,15 @@ import AppKit
         oldFileMoves()
         budget()
         trimming()
+        pins()
         pictureText()
+        pictureWordsPaste()
         launchTime()
         rowsNearView()
         warning()
         print("PASS: \(count) storage assertions; temporary folders, named boards, made-up bytes and disk sizes")
     }
 
-    /// One folder per item, written once; the index lists them; what is no longer listed goes.
     static func storeFolder() {
         let base = folder()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -80,7 +77,6 @@ import AppKit
               || !fm.fileExists(atPath: store.deletingLastPathComponent().appendingPathComponent("x").path), "a fingerprint never names a folder outside the store")
     }
 
-    /// The old single file is read once; the first save writes the store, and the old file stays.
     static func oldFileMoves() {
         struct Value: Codable { let type: String; let data: Data }
         struct Payload: Codable { let values: [Value] }
@@ -140,12 +136,68 @@ import AppKit
         check(full.free == 0 && full.clipEdge == 1 && full.used == 0, "shares never pass the whole, whatever the numbers say")
     }
 
-    /// The oldest go once the history is past its budget or the ceiling; the newest always stays.
+    static func pins() {
+        let base = folder(), board = NSPasteboard.withUniqueName()
+        defer { try? FileManager.default.removeItem(at: base); board.releaseGlobally() }
+        let url = base.appendingPathComponent("History.plist"), sample = base.appendingPathComponent("Sample/History.plist")
+        let fixtures = ["zebra", "Item 10", "Item 2", "Archive"].map { record(text($0)) }
+        check(ClipboardHistoryFile.write(fixtures, to: url), "the fixture starts with an older index containing no pin fields")
+        let store = ClipboardStore(pasteboard: board, persistenceURL: url)
+        store.attachesCopiesToCursor = { false }
+        store.start()
+        defer { store.stop() }
+        let entries = store.entries
+        check(entries.allSatisfy { !$0.isPinned }, "an older index opens with ordinary copies")
+        var notifications = 0
+        store.onChange = { notifications += 1 }
+        for entry in entries { check(store.setPinned(true, for: entry), "a pin is saved") }
+        func titles() -> [String] { ClipboardPin.sorted(store.entries).map(\.title) }
+        check(notifications == entries.count && titles() == ["Archive", "Item 2", "Item 10", "zebra"],
+              "each pin notifies the open views and regular pins use alphabetical, numeric-aware order")
+        check(store.setUrgent(true, for: entries[0]) && store.setUrgent(true, for: entries[2])
+              && titles() == ["Item 2", "zebra", "Archive", "Item 10"], "each newly urgent pin goes to the top")
+        check(store.moveUrgent(entries[0], relativeTo: entries[2], after: false) && titles().first == "zebra", "drag before another urgent pin")
+        check(store.moveUrgent(entries[0], relativeTo: entries[2], after: true) && titles().first == "Item 2", "drag after another urgent pin")
+        check(!store.moveUrgent(entries[1], relativeTo: entries[2], after: true) && store.entries.map(\.id) == entries.map(\.id),
+              "only urgent pins move and normal history keeps its order")
+        board.clearContents(); board.setString("zebra", forType: .string); _ = store.saveNow()
+        check(store.entries.first === entries[0] && entries[0].isUrgent && titles().first == "Item 2", "recopy promotes in history and keeps manual pin order")
+        store.switchHistory(to: sample)
+        check(titles().isEmpty && !store.setPinned(false, for: entries[0]), "another history has independent pins and rejects stale item handles")
+        store.switchHistory(to: url)
+        let restored = store.entries
+        check(titles() == ["Item 2", "zebra", "Archive", "Item 10"] && restored[0] !== entries[0],
+              "urgent order and regular pins survive reloading into new entry objects")
+        check(store.setPinned(false, for: restored[0]) && !restored[0].isUrgent
+              && store.setPinned(true, for: restored[0]) && restored[0].pin == .regular, "unpinning forgets urgency even when the item is pinned again")
+
+        store.itemCeiling = 1
+        store.measureStorage = { ClipboardStorageBudget(totalBytes: 100, freeBytes: 1) }
+        store.switchHistory(to: sample); store.switchHistory(to: url)
+        check(store.entries.count == 4, "count and byte budgets retain all pins, including pins beyond the former launch cutoff")
+        for words in ["temporary", "latest"] { board.clearContents(); board.setString(words, forType: .string); _ = store.saveNow() }
+        check(store.entries.count == 5 && store.entries.first?.title == "latest" && titles().count == 4,
+              "automatic pruning retains the newest copy and long-term pins, evicting the older unpinned copy")
+        let deleted = store.entries.first { $0.title == "Item 2" }!
+        check(store.remove(deleted) && !titles().contains("Item 2"), "explicit deletion removes a pinned item")
+        store.clear(); store.switchHistory(to: sample); store.switchHistory(to: url)
+        check(store.entries.isEmpty, "an explicit clear removes all pins on disk")
+
+        let invalidParent = base.appendingPathComponent("unusable")
+        try! Data().write(to: invalidParent)
+        let failed = ClipboardStore(pasteboard: board, persistenceURL: invalidParent.appendingPathComponent("History.plist"))
+        board.clearContents(); board.setString("Unsaved", forType: .string)
+        _ = failed.saveNow()
+        let unsaved = failed.entries[0]
+        check(!failed.setPinned(true, for: unsaved) && !unsaved.isPinned, "a failed index write restores the prior pin state")
+        failed.stop()
+    }
+
     static func trimming() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
-        let free: Int64 = 100_000  // 1,000 bytes of budget
+        let free: Int64 = 100_000
         store.measureStorage = { ClipboardStorageBudget(totalBytes: 1_000_000, freeBytes: free) }
         var removed: [String] = []
         store.onRemove = { removed.append($0.title) }
@@ -157,7 +209,6 @@ import AppKit
         copy("D" + String(repeating: "y", count: 3_000))
         check(store.entries.count == 1 && store.entries[0].title.hasPrefix("D"), "a copy larger than the whole budget still stays, alone")
         store.stop()
-        // The budget is read at most once a minute: a roomy one, from a fresh store.
         let roomy = ClipboardStore(pasteboard: board, persistenceURL: nil)
         roomy.measureStorage = { ClipboardStorageBudget(totalBytes: 4_000_000_000_000, freeBytes: 1_600_000_000_000) }
         roomy.itemCeiling = 30
@@ -169,7 +220,6 @@ import AppKit
         roomy.stop()
     }
 
-    /// A picture's text is read once and kept with its item; the next launch does not read it again.
     static func pictureText() {
         let base = folder()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -190,11 +240,52 @@ import AppKit
         let reopened = ClipboardStore(pasteboard: board, persistenceURL: url, searchIndexer: indexer)
         reopened.start()
         check(reopened.entries.first?.recognizedText == "Ferry at noon" && reads == 1, "the next launch finds it without reading the picture again")
+        check(reopened.makeCurrent(reopened.entries[0]) && reopened.beginPlainTextPaste() != nil && board.string(forType: .string) == "Ferry at noon",
+              "a plain-text paste of the picture lends the words read in it, not its facts")
+        reopened.endPlainTextPaste()
         reopened.stop()
     }
 
-    /// A full history, 1,000 items (every fourth a picture, its text already kept), opens quickly:
-    /// nothing is hashed, read or recognized again at launch.
+    static func pictureWordsPaste() {
+        let reading = DispatchSemaphore(value: 0)
+        let indexer = ClipboardSearchIndexer(environment: .init(fileText: { _ in nil }, recognize: { _ in reading.wait(); return "Ferry at noon" }))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let store = ClipboardStore(pasteboard: board, persistenceURL: nil, searchIndexer: indexer)
+        var now = 0.0, posted: [String?] = [], scheduled: [() -> Void] = []
+        var environment = ClipboardPaster.Environment()
+        environment.frontmost = { 500 }
+        environment.postPaste = { _ in posted.append(board.string(forType: .string)); return true }
+        environment.schedule = { _, action in scheduled.append(action) }
+        environment.now = { now }
+        environment.failed = { posted.append(nil) }
+        let paster = ClipboardPaster(store: store, environment: environment)
+        let target = ClipboardPaster.Target(pid: 500) {}
+        func step() { let due = scheduled; scheduled = []; due.forEach { $0() } }
+
+        board.clearContents(); board.setData(picture(0.3), forType: .tiff)
+        paster.pasteClipboardAsPlainText(into: target)
+        check(store.entries.first?.isReadingPictureWords == true && posted.isEmpty && board.data(forType: .tiff) != nil,
+              "a picture copied a moment ago waits for its words: nothing is lent or pasted yet")
+        now += 1; step()
+        check(posted.isEmpty && scheduled.count == 1, "it keeps waiting while the words are read")
+        reading.signal()
+        let deadline = Date().addingTimeInterval(5)
+        while store.entries.first?.recognizedText != "Ferry at noon", Date() < deadline { spin() }
+        step(); step()
+        check(posted == ["Ferry at noon"], "once read, Paste goes with the picture's words on the clipboard")
+        step()
+        check(board.data(forType: .tiff) != nil && board.string(forType: .string) == nil, "the picture itself returns afterwards")
+
+        board.clearContents(); board.setData(picture(0.6), forType: .tiff)
+        paster.pasteClipboardAsPlainText(into: target)
+        guard let slow = store.entries.first, slow.isReadingPictureWords else { fatalError("FAIL: the second picture is being read") }
+        now += ClipboardPaster.pictureWordsWait; step(); step()
+        check(posted.count == 2 && posted.last == slow.metadata.pasteText && slow.metadata.pasteText.contains(" × "),
+              "reading that outlasts the wait pastes the facts, as before (\(String(describing: posted.last)))")
+        reading.signal(); step()
+    }
+
     static func launchTime() {
         let base = folder()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -228,8 +319,6 @@ import AppKit
         store.stop()
     }
 
-    /// Thousands of rows: only those within a screen of what shows are in the view tree, so the
-    /// list opens and moves quickly; scrolling and the arrows bring the rest in as they arrive.
     static func rowsNearView() {
         let entries: [ClipboardEntry] = (0..<3_000).map { n in
             let words: Values = text("Fixture row \(n) with a few words")
@@ -245,8 +334,6 @@ import AppKit
         check(canvas.tiles.count == 3_000 && attached.count < 40 && attached.contains(canvas.tiles[0]) && !canvas.isAttached(canvas.tiles[2_999]),
               "3,000 rows, \(attached.count) of them built near the top (in \(String(format: "%.2f", seconds)) s)")
         check(seconds < 1, "the drawer opens 3,000 rows in under a second")
-        // Rebuilt while the drawer is still slid out of its window (it opens from closed), the rows the
-        // scroll view shows are still built: where the window is never decides (2026-10-16, one row of 94).
         let small = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 28, height: 40), styleMask: [.borderless], backing: .buffered, defer: true)
         let holder = NSView(frame: NSRect(x: 0, y: 0, width: 28, height: 40))
         small.contentView = holder
@@ -264,7 +351,6 @@ import AppKit
         check(lastLabel == "\(last.title), copied \(last.fullDateTimeStamp)" && fifthLabel.hasPrefix(fifth.title), "every row, built or dormant, says what it is")
     }
 
-    /// 💾⚠️ before the count, in the drawer and the window, while the budget is under 1 GB.
     static func warning() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -278,7 +364,6 @@ import AppKit
         browser.layoutSubtreeIfNeeded()
         let line = browser.list.countLine
         check(line.storage.isHidden && line.storageWidth == 0, "with room to spare there is no warning")
-        // The budget is read at most once a minute: a tight one, from a fresh store.
         free = 62_000_000_000
         let fresh = ClipboardStore(pasteboard: board, persistenceURL: nil)
         fresh.measureStorage = { ClipboardStorageBudget(totalBytes: 500_000_000_000, freeBytes: free) }
@@ -296,8 +381,6 @@ import AppKit
         let windowLine = window.list.countLine
         check(!windowLine.storage.isHidden && windowLine.storage.frame.minX == 18 && windowLine.count.frame.minX >= windowLine.storage.frame.maxX,
               "in the window it starts the count line, the count after it (\(windowLine.storage.frame), \(windowLine.count.frame))")
-        // The hover's popover is not opened here (it would appear on the screen); its content is
-        // laid out as the popover would size it: heading, bar, then what to do, all whole.
         let content = line.storage.detailContent
         content.setFrameSize(content.fittingSize)
         content.layoutSubtreeIfNeeded()
@@ -306,7 +389,7 @@ import AppKit
         let needed = advice.attributedStringValue.boundingRect(with: NSSize(width: ClipboardStorageDetail.width, height: 1_000), options: .usesLineFragmentOrigin).height
         let bar = line.storage.bar
         check(fields.map(\.stringValue) == [ClipboardStorageReport.heading, ClipboardStorageReport.advice] && bar.frame.width == ClipboardStorageDetail.width
-              && bar.frame.minY >= advice.frame.maxY - 0.5,  // the stack runs top down in unflipped points
+              && bar.frame.minY >= advice.frame.maxY - 0.5,
               "the popover holds the heading, the bar, then what to do (\(bar.frame), \(advice.frame))")
         check(advice.frame.height >= needed - 0.5, "what to do shows whole (\(advice.frame.height) for \(needed))")
         check(bar.toolTip == fresh.storageReport?.summary && bar.accessibilityValue() as? String == bar.toolTip, "the bar's numbers are its tooltip and VoiceOver's")
@@ -332,7 +415,6 @@ import AppKit
         let edge = crowded.labelFrames
         check(edge.used.minX >= 0 && edge.clipEdge.minX >= 0 && edge.free.maxX <= ClipboardStorageDetail.width && !edge.used.intersects(edge.free),
               "a part too narrow for its label keeps the label whole, inside the bar's width, never over the other (\(edge))")
-        // The count shows the same bar on hover, with no heading or advice, whatever the free space.
         let count = line.count
         check(count.report == fresh.storageReport && count.bar.report == fresh.storageReport, "the count carries the same report")
         let countFields = count.detailContent.subviews.compactMap { $0 as? NSTextField }

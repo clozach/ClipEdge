@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var edgeController: EdgeController!
     private var statusItem: NSStatusItem!
     private let hotKey = ClipboardHotKey()
+    private let requests = ClipboardPreviewRequests()
     private let historyHotKey = ClipboardHotKey()
     private let plainPasteHotKey = ClipboardHotKey()
     private let drawerHotKey = ClipboardHotKey()
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var sampleMenu: ClipboardSampleHistoryMenu!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ClipboardTipFrames.store = ClipboardTipFrameStore(defaults: .standard)
         let source = ClipboardHistorySource.saved()
         clipboardStore = ClipboardStore(pasteboard: .general, persistenceURL: source.url())
         sampleMenu = ClipboardSampleHistoryMenu(store: clipboardStore, source: source)
@@ -32,13 +34,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         drawerController.applyAvailability(revealSettings.drawerAvailability)
         drawerController.onVisibilityChange = { [weak self] in self?.refreshDrawerMenuItems() }
         historyController = ClipboardHistoryController(store: clipboardStore, paster: drawerController.paster,
-                                                       previewService: drawerController.previewService)
+                                                       previewService: drawerController.previewService, positionDefaults: .standard)
         let magnets = revealSettings
         clipboardStore.attachesCopiesToCursor = { magnets.showsMagnet(for: .copy) }
         drawerController.pickupMagnet = { magnets.showsMagnet(for: .drawer) }
         historyController.pickupMagnet = { magnets.showsMagnet(for: .window) }
         historyController.prepare = { [weak self] in self?.pasteTarget() }
         historyController.sizes = { magnets.sizes }
+        historyController.quickLookShortcut = { magnets.quickLookShortcut }
+        settingsController.palette = ClipboardPaletteHome(isHome: { [weak self] in self?.historyController.isAtDefaultPlacement ?? true },
+                                                          reset: { [weak self] in self?.historyController.resetPlacement() }, defaults: .standard)
         drawerController.magnetController.previewScale = { magnets.sizes.previewScale }
         ClipboardTileTooltip.shared.textScale = { magnets.sizes.textScale }
         drawerController.magnetController.textScale = { magnets.sizes.textScale }
@@ -48,12 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             saveBeforeQuit: { [weak self] in self?.clipboardStore.prepareForTermination() ?? false },
             quit: { NSApplication.shared.terminate(nil) }))
         updateMenu = UpdateMenu(controller: updateController)
+        settingsController.updatesView.bind(updateController)
         configurePublishing()
         configureMainMenu()
         configureStatusItem()
         hotKey.onPress = { [weak self] in
             guard let self, !self.settingsController.isRecordingShortcut else { return }
-            self.drawerController.quickLookNext()
+            self.quickLookNext()
         }
         settingsController.onShortcutChange = { [weak self] shortcut in self?.hotKey.register(shortcut: shortcut) ?? -1 }
         settingsController.onDrawerShortcutChange = { [weak self] shortcut in
@@ -71,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if hotKeyStatus != noErr {
             let alert = NSAlert()
             alert.messageText = "Quick Look shortcut is unavailable"
-            alert.informativeText = "Another app may already use \(revealSettings.quickLookShortcut.displayString). Choose a different combination in ClipEdge Settings. The menu still has Quick Look Next Item. Registration status: \(hotKeyStatus)."
+            alert.informativeText = "Another app may already use \(revealSettings.quickLookShortcut.displayString). Choose a different combination in ClipEdge Settings. The menu still has Quick Look. Registration status: \(hotKeyStatus)."
             alert.runModal()
         }
         historyHotKey.onPress = { [weak self] in
@@ -117,16 +123,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         drawerController.onShow = { [weak self] in self?.publisher.refresh() }
         historyController.onShow = { [weak self] in self?.publisher.refresh() }
-        // The same maintainer build that can publish can ask for a better preview:
-        // its brief goes into the vault the publisher tool lives in, and nowhere else.
         let asker = PublishCapability.resolve(info: Bundle.main.infoDictionary ?? [:])
             .flatMap { ClipboardPreviewBriefVault(publisherTool: $0.tool) }
             .map { ClipboardPreviewAsker(vault: $0) }
         drawerController.previewAsker = asker
         historyController.previewAsker = asker
+        historyController.onAsk = { [weak self] entry, asker in self?.requests.show(entry, asker: asker) }
+        drawerController.onAsk = historyController.onAsk
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ClipboardMagnetAnnouncer(state: { ["state": "released"] }, consume: { _ in }).announce()
         clipboardStore.stop()
         edgeController.stop()
     }
@@ -189,7 +196,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         let menu = NSMenu()
-        // Shown only while the sample history is: the way back is never hidden.
         menu.addItem(sampleMenu.banner)
         let showItem = NSMenuItem(title: "Show Clipboard", action: #selector(showClipboard), keyEquivalent: "")
         showItem.target = self
@@ -201,14 +207,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let plainItem = NSMenuItem(title: "Paste Top Item as Plain Text  \(ClipboardShortcut.plainPaste.displayString)", action: #selector(pasteTopAsPlainText), keyEquivalent: "")
         plainItem.target = self
         menu.addItem(plainItem)
-        let quickLookItem = NSMenuItem(title: "Quick Look Next Item  ⌃⌥Space", action: #selector(quickLookNext), keyEquivalent: "")
+        let quickLookItem = NSMenuItem(title: "Quick Look  ⌃⌥Space", action: #selector(quickLookNext), keyEquivalent: "")
         quickLookItem.target = self
         menu.addItem(quickLookItem)
 
         let clearItem = NSMenuItem(title: "Clear History", action: #selector(clearHistory), keyEquivalent: "")
         clearItem.target = self
         menu.addItem(clearItem)
-        // The easter egg: holding Option turns Clear History and Save History Now into these two.
         menu.addItem(sampleMenu.addItem)
 
         let saveItem = NSMenuItem(title: "Save History Now", action: #selector(saveHistory), keyEquivalent: "")
@@ -244,7 +249,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func applyDrawerSettings() {
         drawerController.applyAvailability(revealSettings.drawerAvailability)
-        // Sizes: the drawer and the window follow at once; Quick Look reads the preview size as it opens.
         drawerController.applySizes()
         historyController.applySizes()
         if revealSettings.drawerAvailability.drawerEnabled {
@@ -259,9 +263,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         refreshDrawerMenuItems()
     }
 
-    /// Registered global chords consume their keys before a recorder can see them.
-    /// Release all four only for the recording interval; restore accepted settings
-    /// on completion, Escape, focus loss or closing Settings.
     private func setShortcutRecording(_ recording: Bool) {
         if recording {
             for key in [hotKey, historyHotKey, plainPasteHotKey, drawerHotKey] { key.unregister() }
@@ -283,7 +284,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Both Show Clipboard items read Hide while the drawer is open, however it opened.
     static func drawerMenuTitle(drawerVisible: Bool, shortcut: ClipboardShortcut) -> String {
         "\(drawerVisible ? "Hide" : "Show") Clipboard  \(shortcut.displayString)"
     }
@@ -298,23 +298,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// An update waits while anything of ClipEdge's is open or held.
     private var isInUse: Bool {
         clipboardStore.stagedEntryID != nil || drawerController.isVisible || historyController.isVisible
             || settingsController.window?.isVisible == true
     }
 
-    @objc private func quickLookNext() { drawerController.quickLookNext() }
+    @objc private func quickLookNext() { historyController.quickLook(or: drawerController.quickLookNext) }
     @objc private func showHistory() { if !historyController.isVisible { historyController.show() } }
 
-    /// Where Return and ⌃⌘V paste: the app in front, or the one the open drawer covers.
     private func pasteTarget() -> ClipboardPaster.Target? {
         let covered = drawerController.previousApplication
         drawerController.hide(animated: false)
+        if let request = NSApp.keyWindow as? ClipboardPreviewAskWindow { return request.pasteTarget }
         return ClipboardPaster.frontmostTarget() ?? covered.map(ClipboardPaster.target(for:))
     }
 
-    /// ⌃⌘V, with or without any ClipEdge window showing.
     @objc private func pasteTopAsPlainText() {
         historyController.close()
         drawerController.paster.pasteClipboardAsPlainText(into: pasteTarget())
@@ -323,7 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let shortcut = revealSettings.quickLookShortcut.displayString
         drawerController.browser.quickLookHint = shortcut
         drawerController.magnetController.quickLookHint = shortcut
-        statusItem.menu?.items.first(where: { $0.action == #selector(quickLookNext) })?.title = "Quick Look Next Item  \(shortcut)"
+        statusItem.menu?.items.first(where: { $0.action == #selector(quickLookNext) })?.title = "Quick Look  \(shortcut)"
     }
 
     @objc private func releaseMagnetsTurnedOff() {
@@ -342,8 +340,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(showClipboard) { return revealSettings.drawerAvailability.drawerEnabled }
         if menuItem.action == #selector(configurePasteDetection) {
-            // Read the running build's actual access, rather than assuming a
-            // previously accepted prompt still applies after a local rebuild.
             menuItem.title = AXIsProcessTrusted() ? "Paste Detection: Access Enabled…" : "Enable Paste Detection…"
         }
         return true

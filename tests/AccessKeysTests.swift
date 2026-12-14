@@ -1,6 +1,5 @@
 import AppKit
 
-/// Named boards only; no keyboard-layout switch or global input events.
 @main enum AccessKeysTests {
     static var count = 0
     static func check(_ value: Bool, _ why: String) { count += 1; precondition(value, why) }
@@ -32,7 +31,6 @@ import AppKit
         let item = ClipboardEntry(fingerprint: "fixture", capturedAt: Date(timeIntervalSince1970: 1791225000), payloads: [value], title: "A long fixture title", detail: "", kind: .text, thumbnail: nil)
         let row = ClipboardTile(entry: item, style: .compact, keymap: .window)
         check(row.toolTip == nil, "a row out of the list's view tree is dormant: no tooltip yet")
-        // In the list's view tree, as a row near what shows is (`ClipboardCanvas.attachVisible`).
         NSView().addSubview(row)
         check(row.toolTip?.contains("very-long-name.txt") == true, "whole text available without selecting")
         let spoken = ClipboardTileTooltip.legendText(.drawer, asker: nil, spoken: true)

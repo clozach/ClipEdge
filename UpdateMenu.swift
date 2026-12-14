@@ -1,6 +1,5 @@
 import AppKit
 
-/// The Updates submenu, the first-launch question, and the alerts that answer its commands.
 @MainActor
 final class UpdateMenu: NSObject, NSMenuDelegate {
     static let releasePage = URL(string: "https://github.com/clozach/ClipEdge/releases/latest")!
@@ -15,7 +14,6 @@ final class UpdateMenu: NSObject, NSMenuDelegate {
         controller.onNeedsChoice = { [weak self] in self?.ask() }
     }
 
-    /// One "Updates" item per menu (the menu bar item and the app menu share this controller).
     func makeMenuItem() -> NSMenuItem {
         let item = NSMenuItem(title: "Updates", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "Updates")
@@ -39,6 +37,10 @@ final class UpdateMenu: NSObject, NSMenuDelegate {
     }
 
     private func refreshTitles() {
+        if controller.preference != .unasked, let panel = consent {
+            consent = nil
+            panel.dismissForExternalChoice()
+        }
         let title = UpdateStatus.badge(snapshot).map { "Updates · \($0)" } ?? "Updates"
         parents.forEach { $0.title = title }
     }
@@ -63,13 +65,13 @@ final class UpdateMenu: NSObject, NSMenuDelegate {
             return item
         case .check(let enabled): return command("Check for Updates Now", #selector(checkNow), enabled: enabled)
         case .install(let title): return command(title, #selector(installNow))
+        case .copyReviewPrompt: return command(UpdateStatus.reviewPromptTitle, #selector(copyReviewPrompt))
         case .whatsNew(let title): return command(title, #selector(whatsNew))
         case .goBack(let title): return command(title, #selector(goBack))
         case .getRelease: return command("Get the Self-Updating Release…", #selector(getRelease))
         }
     }
 
-    /// The status sentence wraps inside the menu; it is never cut short.
     static func statusView(_ text: String) -> NSView {
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
@@ -140,6 +142,13 @@ final class UpdateMenu: NSObject, NSMenuDelegate {
     @objc private func installNow() {
         guard let failure = controller.installNow() else { return }
         show("ClipEdge was not updated", UpdateStatus.message(for: failure))
+    }
+
+    @objc private func copyReviewPrompt() {
+        guard case .ready(let staged) = controller.phase else { return }
+        let prompt = UpdateStatus.reviewPrompt(productName: controller.productName, installed: controller.runningVersion, staged: staged)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(prompt, forType: .string)
     }
 
     @objc private func whatsNew() {

@@ -1,44 +1,27 @@
 import AppKit
 import CryptoKit
 
-/// A history as saved on disk, newest first. The store reads and writes it; so do the sample
-/// history and its command. A history is named by its old file's URL (`…/History.plist`) and kept
-/// beside it in a store folder (`…/History.store/`, 2026-10-16), so it can grow to gigabytes:
-///
-/// - `Index.plist`: every item's fingerprint, copy time and the types of its formats, small enough
-///   to rewrite on every change;
-/// - `Items/<fingerprint>/<payload>-<value>`: each format's bytes in its own file, written once
-///   (into a temporary folder, then renamed into place); a large one (64 KB or more) is read back
-///   mapped, so its bytes stay on disk until something reads them, a small one is simply read (a
-///   mapping takes at least a 16 KB page, more than a short text needs);
-/// - `Text/<fingerprint>.txt`: the text read from a picture, so it is read once, not at every launch.
-///
-/// A history saved before the store folder existed (one binary property list holding every byte)
-/// is read from its old file, which is left as it was; the first save writes the store.
 enum ClipboardHistoryFile {
     struct Record {
         let fingerprint: String
         let capturedAt: Date
         let payloads: [ClipboardPayload]
-        /// Read from the store, whose folders are named by the fingerprint of what they hold: no
-        /// need to hash every byte again at launch. A record from the old file, or made in memory,
-        /// is checked.
+        var pin: ClipboardPin?
         var fromStore = false
-        init(fingerprint: String, capturedAt: Date, payloads: [ClipboardPayload], fromStore: Bool = false) {
+        init(fingerprint: String, capturedAt: Date, payloads: [ClipboardPayload], pin: ClipboardPin? = nil, fromStore: Bool = false) {
             self.fingerprint = fingerprint
             self.capturedAt = capturedAt
             self.payloads = payloads
+            self.pin = pin
             self.fromStore = fromStore
         }
     }
 
     enum Failure: Error { case unsupportedVersion }
 
-    /// The store folder for a history named by `url`.
     static func storeFolder(for url: URL) -> URL {
         url.deletingPathExtension().appendingPathExtension("store")
     }
-    /// What holds a history on disk, of those that exist: its old file and its store folder.
     static func parts(of url: URL) -> [URL] {
         [url, storeFolder(for: url)].filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -48,11 +31,8 @@ enum ClipboardHistoryFile {
     private static func items(_ store: URL) -> URL { store.appendingPathComponent("Items", isDirectory: true) }
     private static func texts(_ store: URL) -> URL { store.appendingPathComponent("Text", isDirectory: true) }
     private static func valueName(_ payload: Int, _ value: Int) -> String { "\(payload)-\(value)" }
-    /// From this size up, a format's bytes are mapped rather than read.
     static let mappedFrom = 65_536
 
-    /// The saved records in order, or nil when there is no history. Throws when it is unreadable.
-    /// An item whose files are missing or the wrong size is left out.
     static func read(_ url: URL) throws -> [Record]? {
         let store = storeFolder(for: url)
         if FileManager.default.fileExists(atPath: index(store).path) {
@@ -72,7 +52,7 @@ enum ClipboardHistoryFile {
                     }
                     payloads.append(ClipboardPayload(values: values))
                 }
-                return Record(fingerprint: entry.fingerprint, capturedAt: entry.capturedAt, payloads: payloads, fromStore: true)
+                return Record(fingerprint: entry.fingerprint, capturedAt: entry.capturedAt, payloads: payloads, pin: entry.pin, fromStore: true)
             }
         }
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
@@ -86,12 +66,9 @@ enum ClipboardHistoryFile {
         }
     }
 
-    /// Saves `records` as the whole history: each item not yet on disk gets its folder, the index is
-    /// rewritten, and any item (and its text) no longer listed is removed. False when it cannot.
     @discardableResult
     static func write(_ records: [Record], to url: URL) -> Bool {
         let store = storeFolder(for: url), fm = FileManager.default
-        // A fingerprint names a folder: only letters, digits and hyphens may (a SHA-256 is hex).
         let records = records.filter { !$0.fingerprint.isEmpty && $0.fingerprint.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } }
         do {
             for folder in [url.deletingLastPathComponent(), store, items(store), texts(store)] {
@@ -111,13 +88,12 @@ enum ClipboardHistoryFile {
                     }
                 }
                 do { try fm.moveItem(at: pending, to: folder) } catch {
-                    // Another save wrote the same item first: its folder is as good as this one.
                     try? fm.removeItem(at: pending)
                     guard fm.fileExists(atPath: folder.path) else { throw error }
                 }
             }
             let saved = Index(version: 2, entries: records.map { record in
-                IndexEntry(fingerprint: record.fingerprint, capturedAt: record.capturedAt, payloads: record.payloads.map { payload in
+                IndexEntry(fingerprint: record.fingerprint, capturedAt: record.capturedAt, pin: record.pin, payloads: record.payloads.map { payload in
                     payload.values.map { IndexValue(type: $0.type.rawValue, bytes: $0.data.count) }
                 })
             })
@@ -140,8 +116,6 @@ enum ClipboardHistoryFile {
         }
     }
 
-    /// Moves an unreadable history aside, its index or its old file, so the next launch starts empty
-    /// rather than failing again; nothing is deleted.
     static func quarantine(_ url: URL) {
         let suffix = Int(Date().timeIntervalSince1970)
         let store = storeFolder(for: url)
@@ -151,11 +125,9 @@ enum ClipboardHistoryFile {
         try? FileManager.default.moveItem(at: unreadable, to: aside)
     }
 
-    /// The text read from an item's picture, if it was saved.
     static func savedText(of fingerprint: String, in url: URL) -> String? {
         try? String(contentsOf: texts(storeFolder(for: url)).appendingPathComponent("\(fingerprint).txt"), encoding: .utf8)
     }
-    /// Keeps the text read from an item's picture, for the next launch. Only for an item on disk.
     static func saveText(_ text: String, of fingerprint: String, in url: URL) {
         let store = storeFolder(for: url)
         guard FileManager.default.fileExists(atPath: items(store).appendingPathComponent(fingerprint).path) else { return }
@@ -165,14 +137,15 @@ enum ClipboardHistoryFile {
     }
 
     static func record(_ entry: ClipboardEntry) -> Record {
-        Record(fingerprint: entry.fingerprint, capturedAt: entry.capturedAt, payloads: entry.payloads)
+        Record(fingerprint: entry.fingerprint, capturedAt: entry.capturedAt, payloads: entry.payloads, pin: entry.pin)
     }
 
-    /// A new entry for a record, summarized from its formats as a fresh copy would be.
     static func entry(_ record: Record) -> ClipboardEntry {
         let preview = ClipboardSummary.make(from: record.payloads)
-        return ClipboardEntry(fingerprint: record.fingerprint, capturedAt: record.capturedAt, payloads: record.payloads,
-                              title: preview.title, detail: preview.detail, kind: preview.kind, thumbnail: preview.thumbnail)
+        let entry = ClipboardEntry(fingerprint: record.fingerprint, capturedAt: record.capturedAt, payloads: record.payloads,
+                                   title: preview.title, detail: preview.detail, kind: preview.kind, thumbnail: preview.thumbnail)
+        entry.pin = record.pin
+        return entry
     }
 
     static func fingerprint(for payloads: [ClipboardPayload]) -> String {
@@ -188,7 +161,6 @@ enum ClipboardHistoryFile {
         return SHA256.hash(data: digestMaterial).map { String(format: "%02x", $0) }.joined()
     }
 
-    // The store's index (version 2).
     private struct Index: Codable {
         let version: Int
         let entries: [IndexEntry]
@@ -196,7 +168,7 @@ enum ClipboardHistoryFile {
     private struct IndexEntry: Codable {
         let fingerprint: String
         let capturedAt: Date
-        /// Each payload's formats, in order: its type and how many bytes its file holds.
+        let pin: ClipboardPin?
         let payloads: [[IndexValue]]
     }
     private struct IndexValue: Codable {
@@ -204,7 +176,6 @@ enum ClipboardHistoryFile {
         let bytes: Int
     }
 
-    // The old single file (version 1), read once to move a history into its store.
     private struct Archive: Codable {
         let version: Int
         let entries: [SavedEntry]

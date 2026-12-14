@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { watch } from 'node:fs';
+import { watch, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -22,9 +22,12 @@ async function refresh() {
   } catch (error) { console.error(error.message); }
   finally { running = false; if (pending) { pending = false; refresh(); } }
 }
-watch(cwd, (_, name) => {
+const changed = (_, name) => {
   if (!name?.endsWith('.swift')) return;
   clearTimeout(timer); timer = setTimeout(refresh, 400);
-});
+};
+watch(cwd, changed);
+const sharedKit = fileURLToPath(new URL('../../unimagic/src/release-kit', new URL('../', import.meta.url)));
+if (existsSync(sharedKit)) watch(sharedKit, { recursive: true }, changed);
 console.log('Watching Swift source; edits rebuild and reopen the installed app. Ctrl-C stops watching.');
 refresh();

@@ -1,9 +1,5 @@
 import AppKit
 
-/// ClipEdge's windows are nonactivating panels: one can hold the keyboard while another app is in
-/// front, so a ClipEdge panel made or left key after the person has moved to another app takes their
-/// typing. These fixtures share one keyboard among their panels, as the window server does, and post
-/// no input: no window reaches the desktop, no app is activated, the clipboard is a named board.
 @main enum KeyboardHandBackTests {
     private static var assertions = 0
     private static var failures: [String] = []
@@ -27,15 +23,12 @@ import AppKit
         print("PASS: \(assertions) keyboard hand-back assertions; one shared fixture keyboard, no input posted")
     }
 
-    /// One pass of the main run loop: a closing window's hold on the keyboard lets go.
     private static func settled() { wait(0.05) }
-    /// The main run loop for `seconds`: Quick Look's magnet travelling back to its card ends after 0.28 s.
     private static func wait(_ seconds: TimeInterval) {
         RunLoop.current.add(Timer(timeInterval: 0.01, repeats: false) { _ in }, forMode: .default)
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
 
-    /// The rule itself: ClipEdge takes the keyboard back only from a window that still holds it.
     private static func ruleChecks() {
         typealias Rule = ClipboardKeyboardReturn
         check(Rule.after(.besideDrawer, holdingKeyboard: true) == .takeBack, "rule: a panel beside the drawer closing with the keyboard gives it to the drawer")
@@ -50,10 +43,6 @@ import AppKit
               && Rule.after(.quickLook(besideOpenDrawer: false), holdingKeyboard: false) == .leave, "rule: Quick Look without the keyboard gives and takes nothing")
     }
 
-    // MARK: The first-launch update question
-
-    /// Clicked, the question takes the keyboard; answering it must give it back to the app in front,
-    /// not let AppKit hand it to the drawer (even collapsed), which would take the person's typing.
     private static func updateQuestionChecks() {
         settled()
         let world = KeyboardWorld()
@@ -61,7 +50,7 @@ import AppKit
         var chosen: UpdatePreference?
         let question = UpdateConsentPanel { chosen = $0 }
         question.present()
-        question.makeKey() // the person clicked it
+        question.makeKey()
         check(question.isVisible && question.isKeyWindow, "update question: a click gives it the keyboard")
         let answer = buttons(in: question.contentView).first { $0.keyEquivalent == "\r" }
         answer?.performClick(nil)
@@ -75,14 +64,12 @@ import AppKit
         buttons(in: unclicked.contentView).first { $0.keyEquivalent == "\u{1b}" }?.performClick(nil)
         check(chosen == .manual && !unclicked.isVisible && drawer.canBecomeKey, "update question: answered without the keyboard, it gates nothing")
 
-        // Clicked, then answered from the menu bar's Updates menu, as the question itself suggests: opening
-        // that menu leaves the question key, and Update Automatically and Check for Updates Now close it.
         settled()
         chosen = nil
         let fromMenu = UpdateConsentPanel { chosen = $0 }
         fromMenu.present()
         fromMenu.makeKey()
-        fromMenu.close() // what UpdateMenu's toggleAutomatic() and checkNow() call
+        fromMenu.close()
         check(!fromMenu.isVisible && !fromMenu.isKeyWindow && chosen == nil, "update question: closed from the Updates menu, it leaves without answering itself")
         check(!drawer.canBecomeKey, "update question: closed from the Updates menu while holding the keyboard, no other ClipEdge window may take it")
         settled()
@@ -94,11 +81,6 @@ import AppKit
         return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
     }
 
-    // MARK: Send to and the preview ask beside the drawer
-
-    /// Esc, Back or a send closes Send to holding the keyboard: the drawer's cards take it back.
-    /// A click in another app closes it too, but that app keeps the keyboard. Another ClipEdge window
-    /// stands first in AppKit's hand-off here, so only the drawer taking the keyboard back puts it there.
     private static func sendToChecks() {
         settled()
         let fixture = DrawerFixture(otherWindowFirst: true)
@@ -118,22 +100,14 @@ import AppKit
         check(world.key == nil && !world.clipEdgeInFront, "send to: the app clicked keeps the keyboard; the drawer does not take it back")
 
         world.personClicks(fixture.drawerPanel)
+        var asked: ClipboardEntry?
+        drawer.onAsk = { item, _ in asked = item }
         drawer.showAskForPreview(fixture.entry)
-        check(drawer.askPopover.isVisible && world.key === fixture.askPanel, "ask: it opens beside the drawer with the keyboard")
-        drawer.askPopover.view.back()
-        check(!drawer.askPopover.isVisible && world.key === fixture.drawerPanel, "ask: Back gives the keyboard back to the drawer's cards")
-        drawer.showAskForPreview(fixture.entry)
-        world.personClicksAnotherApp()
-        check(!drawer.askPopover.isVisible && world.key == nil, "ask: a click in another app closes it, and that app keeps the keyboard")
+        check(asked == nil, "ask requires a maintainer vault")
     }
 
-    // MARK: The drawer closing
-
-    /// The drawer closes: with ClipEdge in front the keyboard goes back where it was; with ClipEdge in
-    /// the background, whichever drawer window still holds it (the person clicked back into the drawer)
-    /// lets go, so the collapsed tab never holds it.
     private static func drawerClosingChecks() {
-        do { // Click another app, click back into the drawer's search, then leave.
+        do {
             settled()
             let fixture = DrawerFixture()
             defer { fixture.stop() }
@@ -147,8 +121,6 @@ import AppKit
             check(fixture.drawerPanel.isVisible && fixture.drawer.tabFrame != nil, "drawer: closed, its tab stays on screen")
             check(world.key == nil && !world.clipEdgeInFront, "drawer: closed with ClipEdge in the background, the collapsed tab lets go of the keyboard")
         }
-        // Hidden tab, closed without animation: ⌃⌘V's hide(animated: false), or Esc with Reduce Motion or a 0 s
-        // close (animations are off in fixtures, as with Reduce Motion). The panel leaves the screen as it closes.
         for animated in [false, true] {
             settled()
             let fixture = DrawerFixture()
@@ -167,7 +139,7 @@ import AppKit
             check(!fixture.drawerPanel.isVisible && world.key == nil && !world.clipEdgeInFront,
                   "hidden tab (\(how)): a moment later the drawer is off the screen and the app in front has the keyboard")
         }
-        do { // The same, opened over Settings: Settings must not take the keyboard from the app in front.
+        do {
             settled()
             let fixture = DrawerFixture(overSettings: true)
             defer { fixture.stop() }
@@ -180,7 +152,7 @@ import AppKit
             settled()
             check(world.key == nil && !world.clipEdgeInFront, "drawer over Settings: closed with ClipEdge in the background, neither Settings nor the tab takes the keyboard")
         }
-        do { // Quick Look beside the drawer: the person clicked into its raw data, from another app.
+        do {
             settled()
             let fixture = DrawerFixture()
             defer { fixture.stop() }
@@ -196,8 +168,6 @@ import AppKit
             check(fixture.magnet.presentation == .carousel, "quick look: the drawer closed, it follows the pointer")
             check(world.key == nil && !world.clipEdgeInFront, "quick look: the drawer closed in the background, neither it nor the tab keeps the keyboard")
         }
-        // A ClipEdge window opening as the drawer closes (the ⌥⌘\ window closes the drawer as it opens) keeps the
-        // keyboard, with the tab showing or hidden.
         for availability in [ClipboardDrawerAvailability.visibleTab, .hiddenTab] {
             settled()
             let fixture = DrawerFixture()
@@ -217,7 +187,7 @@ import AppKit
                   "opening as the drawer closes\(tab): it keeps the keyboard, and the tab stays only if shown")
             window.orderOut(nil)
         }
-        do { // Reopened before the moment passes, the drawer keeps the keyboard; after a let-go, it takes it again.
+        do {
             settled()
             let fixture = DrawerFixture()
             defer { fixture.stop() }
@@ -239,10 +209,6 @@ import AppKit
         }
     }
 
-    // MARK: ClipEdge in front
-
-    /// With ClipEdge in front the drawer hands the keyboard back as before: to Settings it opened over,
-    /// or to the app it opened over.
     private static func clipEdgeInFrontChecks() {
         do {
             settled()
@@ -262,7 +228,7 @@ import AppKit
             fixture.drawer.hide(animated: false)
             check(fixture.world.key === fixture.settingsPanel && fixture.returns == 0, "in front over Settings: closing gives Settings the keyboard back")
         }
-        do { // Send to open as the drawer closes in front: the keyboard still goes back to the app.
+        do {
             settled()
             let fixture = DrawerFixture()
             defer { fixture.stop() }
@@ -274,13 +240,6 @@ import AppKit
         }
     }
 
-    // MARK: Quick Look hiding while it holds the keyboard
-
-    /// Quick Look beside the drawer takes the keyboard for its raw data's text (T, or a click into the text
-    /// from another app) and, as these fixtures model a click, when it is clicked. Then it hides holding it:
-    /// ⌘C from that text, a copy in another app, or its × ends the preview. The drawer's cards take the
-    /// keyboard back, as from any panel beside the drawer: never another ClipEdge window (one stands first in
-    /// the modelled hand-off here), and ClipEdge stays in front or behind as it was.
     private static func quickLookHidingChecks() {
         enum Hold: String { case text = "its text", panel = "a click on it" }
         enum Path: String { case copyFromText = "⌘C from its text", copyElsewhere = "a copy in another app", close = "its ×" }
@@ -294,7 +253,7 @@ import AppKit
                     let how = "quick look (\(inFront ? "ClipEdge in front" : "from another app"), \(hold.rawValue), \(path.rawValue))"
                     fixture.open()
                     fixture.drawerPanel.makeFirstResponder(fixture.drawer.browser.canvas)
-                    fixture.press(34, [], "i") // I: Quick Look beside the drawer, turned to the raw data
+                    fixture.press(34, [], "i")
                     guard let carousel = fixture.magnet.drawerCarousel, carousel.showsRawData else {
                         check(false, "\(how): I opens Quick Look beside the drawer, turned"); continue
                     }
@@ -323,10 +282,6 @@ import AppKit
         }
     }
 
-    /// The drawer closed, Quick Look follows the pointer (the medium cursor magnet). Clicked, as these fixtures
-    /// model a click into its preview, its panel holds the keyboard; it hides holding it when Esc drops it, a
-    /// copy in another app ends it, or the ⌥⌘\ window cancels it as it opens. No drawer is open to take the
-    /// keyboard back: it lets go, the app in front keeps it, and ClipEdge is not brought to the front.
     private static func mediumMagnetChecks() {
         enum Path: String { case escape = "Esc", copyElsewhere = "a copy in another app", windowOpening = "the ⌥⌘\\ window opening" }
         for path in [Path.escape, .copyElsewhere, .windowOpening] {
@@ -338,7 +293,7 @@ import AppKit
             let window = world.panel("ClipEdge History")
             fixture.open()
             _ = fixture.drawer.browser.canvas.answer(.quickLook, fixture.entry)
-            fixture.drawer.hide(animated: false) // ClipEdge in front: the keyboard goes back to the app behind
+            fixture.drawer.hide(animated: false)
             settled()
             check(fixture.magnet.presentation == .carousel && fixture.quickLookPanel.isVisible && world.key == nil && !world.clipEdgeInFront,
                   "\(how): the drawer closed, Quick Look follows the pointer and the app in front has the keyboard")
@@ -347,10 +302,10 @@ import AppKit
             switch path {
             case .escape:
                 check(fixture.magnet.shouldHandleEscape(), "\(how): with no drawer open, Esc is the magnet's")
-                fixture.magnet.onCancel?() // the paste monitor's Esc drops it
+                fixture.magnet.onCancel?()
             case .copyElsewhere: fixture.copyElsewhere("Copied elsewhere")
             case .windowOpening:
-                fixture.store.cancelStaging() // what the ⌥⌘\ window's show() does first, then it takes the keyboard
+                fixture.store.cancelStaging()
                 window.makeKeyAndOrderFront(nil)
             }
             let expected: KeyboardWorldPanel? = path == .windowOpening ? window : nil
@@ -366,12 +321,6 @@ import AppKit
     }
 }
 
-// MARK: Fixtures
-
-/// The window server's keyboard as the fixture's panels share it: one key window, or none when the
-/// app in front has it. Ordering out the key window hands it on as AppKit does (2026-10-04 evidence):
-/// to the first other ClipEdge panel that accepts it, even one not on screen, activating ClipEdge;
-/// with none accepting, the app in front has it.
 final class KeyboardWorld {
     private(set) var key: KeyboardWorldPanel?
     var clipEdgeInFront = false
@@ -385,7 +334,6 @@ final class KeyboardWorld {
         return panel
     }
 
-    /// AppKit posts the old key window's resign once the new one holds the keyboard.
     func give(to panel: KeyboardWorldPanel?) {
         guard key !== panel else { return }
         let previous = key
@@ -400,12 +348,9 @@ final class KeyboardWorld {
     }
 
     func personClicksAnotherApp() { clipEdgeInFront = false; give(to: nil) }
-    /// Who has the keyboard, for a failing check: a ClipEdge window, or the app in front.
     var holder: String { "\(key?.title ?? "the app in front") has it, ClipEdge \(clipEdgeInFront ? "in front" : "behind")" }
-    /// The drawer activating the app it opened over, in place of a real activation.
     private(set) var returnsToTheAppBehind = 0
     func returnToTheAppBehind() { returnsToTheAppBehind += 1; personClicksAnotherApp() }
-    /// A click on a nonactivating panel gives it the keyboard and leaves ClipEdge where it was.
     func personClicks(_ panel: KeyboardWorldPanel) { give(to: panel) }
 }
 
@@ -427,27 +372,20 @@ final class KeyboardWorldPanel: NSPanel {
         shown = false
         if world?.key === self { world?.handOff(from: self) }
     }
-    /// AppKit's resignKey() only notifies; the keyboard stays.
     override func resignKey() {}
 }
 
-/// A drawer whose panels all share one world: the drawer first, so AppKit's hand-off reaches it first,
-/// unless another ClipEdge window stands before it (`otherWindowFirst`).
 final class DrawerFixture {
     let world = KeyboardWorld()
-    /// A ClipEdge window AppKit's hand-off reaches before the drawer (one off screen, as the ⌥⌘\ window
-    /// is): with it, only the drawer's own taking back puts the keyboard on its cards.
     let otherWindow: KeyboardWorldPanel?
     let board = NSPasteboard.withUniqueName()
     let store: ClipboardStore
     let drawerPanel: KeyboardWorldPanel
     let sendToPanel: KeyboardWorldPanel
-    let askPanel: KeyboardWorldPanel
     let quickLookPanel: KeyboardWorldPanel
     let settingsPanel: KeyboardWorldPanel?
     let magnet: ClipboardMagnetController
     let drawer: ClipboardDrawerController
-    /// Times the drawer gave the keyboard back to the app it opened over (no real app is activated).
     var returns: Int { world.returnsToTheAppBehind }
     var entry: ClipboardEntry { store.entries[0] }
 
@@ -458,7 +396,6 @@ final class DrawerFixture {
         otherWindow = otherWindowFirst ? world.panel("ClipEdge History") : nil
         drawerPanel = world.panel("ClipEdge")
         sendToPanel = world.panel("ClipEdge Send To")
-        askPanel = world.panel("ClipEdge Ask for a Preview")
         quickLookPanel = world.panel("ClipEdge Cursor Magnet")
         settingsPanel = overSettings ? world.panel("ClipEdge Settings") : nil
         magnet = ClipboardMagnetController(panel: quickLookPanel, commandClickEnabled: false)
@@ -466,7 +403,6 @@ final class DrawerFixture {
         if let settingsPanel { settingsPanel.orderFrontRegardless(); world.clipEdgeInFront = true; world.personClicks(settingsPanel) }
         drawer = ClipboardDrawerController(store: store, magnetController: magnet, panel: drawerPanel, defaults: nil,
                                           sendToPopover: ClipboardSendToPopover(panel: sendToPanel),
-                                          askPopover: ClipboardPreviewAskPopover(panel: askPanel),
                                           activate: { world.clipEdgeInFront = true },
                                           focus: { world.clipEdgeInFront ? .front(keyWindow: world.key) : .background },
                                           returnTo: { _ in world.returnToTheAppBehind() })
@@ -478,7 +414,6 @@ final class DrawerFixture {
 
     func open() { drawer.toggleFromCommand() }
 
-    /// A key as the drawer's local monitor gets it, then the cards: built here, never posted.
     static func key(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], _ characters: String = "") -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
                          characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
@@ -488,7 +423,6 @@ final class DrawerFixture {
         if !drawer.handleDrawerKey(event) { drawer.browser.canvas.keyDown(with: event) }
     }
 
-    /// Another app copies: the fixture's named board changes, and the store sees it as it polls.
     func copyElsewhere(_ text: String) {
         board.clearContents()
         board.setString(text, forType: .string)

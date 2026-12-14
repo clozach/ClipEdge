@@ -1,19 +1,14 @@
 import AppKit
 import ApplicationServices
 
-/// Watches explicit paste/cancel gestures only while a clipboard item is held.
-/// Clipboard reads are deliberately unrelated to these callbacks.
 final class PasteMonitor {
     var onPaste: ((NSPoint) -> Void)?
     var onCancel: (() -> Void)?
-    /// A foreground ClipEdge surface can own Escape's one-step dismissal ladder.
     var shouldHandleCancel: () -> Bool = { true }
 
     enum KeyAction: Equatable { case paste, cancel }
     enum DeliverySource: String { case quartzSession, quartzProcess, appKitGlobal, appKitLocal, polling, injected }
 
-    // A menu's cached geometry remains valid while that menu is open. On close,
-    // only a trailing mouse-up/Return may use it, for a bounded interval.
     enum MenuLifetime {
         case absent, open, closed(TimeInterval)
         func permitsCachedCandidate(at now: TimeInterval, trailingEvent: Bool) -> Bool {
@@ -25,7 +20,6 @@ final class PasteMonitor {
         }
     }
 
-    /// Diagnostic metadata only: no clipboard content or ordinary typed text.
     var diagnostics: [String: Any] {
         ["sessionTapCreated": eventTap != nil,
          "sessionTapEnabled": eventTap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false,
@@ -38,8 +32,6 @@ final class PasteMonitor {
          "axRegistration": axRegistration, "pasteCallbacks": pasteCallbacks]
     }
 
-    /// The gesture lifecycle does not depend on installing macOS event sources.
-    /// Keeping these few inputs together also permits isolated delivery checks.
     struct Environment {
         var accessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
         var listenAccess: () -> Bool = { CGPreflightListenEventAccess() }
@@ -59,8 +51,6 @@ final class PasteMonitor {
         self.environment = environment
     }
 
-    /// Kept separate from event delivery so shortcut rules can be verified without
-    /// monitoring another application or touching the user's clipboard.
     static func keyAction(keyCode: UInt16, flags: CGEventFlags) -> KeyAction? {
         let modifiers = flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
         if keyCode == 53 && modifiers.isEmpty { return .cancel }
@@ -137,7 +127,7 @@ final class PasteMonitor {
 
     private struct MenuCandidate {
         let element: AXUIElement
-        let bounds: CGRect // Accessibility/Quartz coordinates, including other displays.
+        let bounds: CGRect
         let pid: pid_t
         let sampledAt: TimeInterval
     }
@@ -181,8 +171,6 @@ final class PasteMonitor {
     }
 
     private func refreshSystemObservation() {
-        // Permission can change while an item is being held. Replace only the
-        // event sources: the active pickup and its duplicate-paste gate survive.
         removeEventDelivery()
         installEventDelivery()
         refreshObservedApplication()
@@ -232,8 +220,6 @@ final class PasteMonitor {
         removeProcessTap()
         processPID = pid
         guard trusted || listenAccess else { return }
-        // Targeted event delivery can bypass the session stream. Observe its
-        // destination too; both taps are passive and share pastePending.
         let types: [CGEventType] = [.keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         processTap = CGEvent.tapCreateForPid(pid: pid, place: .headInsertEventTap, options: .listenOnly,
@@ -252,9 +238,6 @@ final class PasteMonitor {
     }
 
     private func installEventDelivery() {
-        // Keep keyboard and mouse delivery independent. A mouse-capable tap
-        // does not establish that macOS permits keyboard events. Both keyboard
-        // paths are passive; pastePending coalesces duplicate deliveries.
         let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
         eventTap = (trusted || listenAccess) ? CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
@@ -280,8 +263,6 @@ final class PasteMonitor {
         }
     }
 
-    /// Kept callable without installing a native monitor, so ownership and
-    /// event consumption are tested together rather than as separate policies.
     func receiveLocalKey(_ event: NSEvent) -> NSEvent? {
         guard active, !pastePending else { return event }
         let cancels = Self.keyAction(keyCode: event.keyCode,
@@ -291,8 +272,6 @@ final class PasteMonitor {
     }
 
     func receive(_ event: NSEvent, source: DeliverySource = .injected) {
-        // Some AppKit key events have no CGEvent backing. They still carry all
-        // information needed to recognize the shortcut and capture its pointer.
         if event.type == .keyDown {
             recordKey(keyCode: event.keyCode, flags: CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue)), source: source)
             handle(type: .keyDown, keyCode: event.keyCode,
@@ -352,22 +331,15 @@ final class PasteMonitor {
             let sequence = pressSequence
             press = MenuPress(sequence: sequence, downLocation: location, downTime: ProcessInfo.processInfo.systemUptime,
                               rightButton: type == .rightMouseDown, candidate: candidate(at: location, allowJustClosed: false))
-            // Inspect before mouse-up can close the menu. The tap only enqueues
-            // work; bounded Accessibility calls never block event delivery.
             inspectPoint(location, pressSequence: sequence)
         } else if type == .leftMouseUp || type == .rightMouseUp {
             guard var current = press, current.rightButton == (type == .rightMouseUp) else { return }
-            // Releasing an ordinary right-click opens the context menu; it does
-            // not activate the item that the newly opened menu puts under the
-            // cursor. Only a deliberate right-button drag can select on release.
             if current.rightButton && hypot(location.x - current.downLocation.x, location.y - current.downLocation.y) < 4 {
                 press = nil
                 return
             }
             current.releaseLocation = location
             current.releasePointer = appKitPoint(location)
-            // Supports both click-to-select and a right-button drag through the
-            // context menu. A release outside the Paste row never commits.
             if current.candidate == nil {
                 current.candidate = candidate(at: location, allowJustClosed: true)
             }
@@ -381,9 +353,6 @@ final class PasteMonitor {
     }
 
     private func reportPaste(at point: NSPoint) {
-        // A nonactivating drawer/magnet can retain app ownership while input
-        // is being delivered elsewhere. A paste gesture is sufficient; do not
-        // gate keyboard dismissal on the asynchronous frontmost-app snapshot.
         guard active, !pastePending else { return }
         pastePending = true
         pasteCallbacks += 1
@@ -433,8 +402,6 @@ final class PasteMonitor {
                 refreshObservedApplication()
             }
         }
-        // A valid tap or an Accessibility grant is not proof of delivery (for
-        // example during a permission transition). Keep this scoped backup.
         let action = environment.keyAction()
         if action != previousFallbackAction {
             if let action { actionCounts["polling.\(action)", default: 0] += 1 }
@@ -533,14 +500,10 @@ final class PasteMonitor {
     private func menuNotification(element: AXUIElement, notification: String) {
         guard active, !pastePending else { return }
         if notification == kAXMenuClosedNotification {
-            // Retain the rectangles briefly: menu-close and mouse-up arrive via
-            // different run-loop sources and may be delivered in either order.
             menuLifetime = .closed(environment.uptime())
             return
         }
         if notification == kAXMenuItemSelectedNotification {
-            // Selection may mean highlight, not execution. Record the row but
-            // require a real Return/Enter or matching mouse-up before dropping.
             menuSelectionSequence += 1
             selectedMenuCandidate = nil
             if let cached = menuCandidates.first(where: { CFEqual($0.element, element) }) {
@@ -602,9 +565,6 @@ final class PasteMonitor {
         let title = values[1] as? String ?? ""
         let shortcut = values[2] as? String ?? ""
         let modifiers = (values[3] as? NSNumber)?.uint32Value
-        // AX shortcut metadata recognizes localized standard Paste items. Some
-        // context menus omit it, so their explicit English Paste titles are a
-        // fallback. Never infer a paste from arbitrary clipboard reads/changes.
         guard Self.isPasteMenuCommand(title: title, shortcut: shortcut, modifiers: modifiers),
               CFGetTypeID(values[4] as CFTypeRef) == AXValueGetTypeID(),
               CFGetTypeID(values[5] as CFTypeRef) == AXValueGetTypeID() else { return nil }
@@ -622,8 +582,6 @@ final class PasteMonitor {
     static func isPasteMenuCommand(title: String, shortcut: String, modifiers: UInt32?) -> Bool {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let titles = ["paste", "paste and match style", "paste without formatting", "paste as plain text", "paste item", "paste items"]
-        // AX uses zero to mean Command alone, 1 for Command-Shift, and 3
-        // for Command-Option-Shift. This works for translated menu titles.
         let isPasteShortcut = shortcut.lowercased() == "v" && modifiers.map { [0, 1, 3].contains($0) } == true
         return titles.contains(title) || isPasteShortcut
     }

@@ -1,15 +1,6 @@
 import Foundation
 
-/// Layers copied in Figma. The page puts them on the clipboard as HTML holding
-/// two hidden parts: a short description of the copy (figmeta: base64 JSON)
-/// and the layers themselves (a buffer only Figma reads). ClipEdge reads the
-/// description and the page's address and never decodes the buffer, so this
-/// stays cheap enough for every saved item at launch.
-///
-/// The file key is the file's address: it goes into the link and nowhere else,
-/// and the descriptions below leave it out so it never reaches a log.
 struct ClipboardFigmaCopy: Equatable {
-    /// Figma's editor that made the copy (figmeta's editorType).
     enum Editor: Equatable {
         case design, figJam, slides, devMode, sites, buzz, make, draw, other
 
@@ -39,8 +30,6 @@ struct ClipboardFigmaCopy: Equatable {
             case .other: return "Figma"
             }
         }
-        /// The link's first path segment, and the mode an editor inside Design adds.
-        /// Draw's `m=draw` follows Figma's desktop routing table (inferred, unpublished).
         var route: (segment: String, mode: String?) {
             switch self {
             case .design, .other: return ("design", nil)
@@ -55,20 +44,14 @@ struct ClipboardFigmaCopy: Equatable {
         }
     }
 
-    /// Copied layers, at least one, by node ID; or a cut, whose layers no longer
-    /// exist in the file, so there is nothing to point at.
     enum Selection: Equatable {
         case layers(first: String, more: [String])
         case cut
-        /// figmeta's dataType names something other than layers (a variable,
-        /// copied properties): unobserved, so no claim about layers or a cut.
         case otherData
     }
 
-    /// What an app other than Figma receives when the whole copy is pasted.
     enum Elsewhere: Equatable {
         case nothing
-        /// The copy's plain-text flavor, as it pastes; never empty or only spaces.
         case text(String)
 
         init(text: String?) {
@@ -77,24 +60,16 @@ struct ClipboardFigmaCopy: Equatable {
     }
 
     let editor: Editor
-    /// The Figma host that made the copy, such as www.figma.com.
     let host: String
-    /// The page address's name for the file; Figma writes spaces as hyphens.
     let slug: String?
     let selection: Selection
     let elsewhere: Elsewhere
-    /// Back to the copied layers (the first, for several), or to the file after a cut.
-    /// Built from scratch, so a share token, the viewport or anything else in
-    /// the page's address never comes along.
     let link: URL
 
-    /// Nil unless the HTML carries both Figma markers and a readable description;
-    /// a damaged description is not guessed at.
     init?(html: Data, sourceURL: String?, elsewhere: Elsewhere) {
         guard let meta = Self.figmeta(in: html),
               let fileKey = meta["fileKey"] as? String, Self.isFileKey(fileKey),
               let host = (meta["environment"] as? String)?.lowercased(), Self.isFigmaHost(host) else { return nil }
-        // Only a scene copy lists layers; a copy without a dataType is read as one.
         let selection: Selection
         if meta["dataType"] == nil || (meta["dataType"] as? String) == "scene" {
             guard let nodes = meta["selectedNodeData"] as? String, let layers = Self.selection(nodes) else { return nil }
@@ -111,8 +86,6 @@ struct ClipboardFigmaCopy: Equatable {
         self.link = link
     }
 
-    /// Approximate: Figma writes spaces as hyphens, so " - " arrives as "---" and is put back;
-    /// any other hyphen reads as a space, a real one included.
     var fileName: String? {
         guard let slug else { return nil }
         let name = slug.components(separatedBy: "---")
@@ -123,11 +96,9 @@ struct ClipboardFigmaCopy: Equatable {
     }
     var site: String { ClipboardFlavors.site(host) }
     var layerCount: Int? { if case .layers(_, let more) = selection { return 1 + more.count }; return nil }
-    /// The text other apps receive, as it pastes; nil when they receive nothing.
     var carriedText: String? { if case .text(let text) = elsewhere { return text }; return nil }
 
     private var from: String { fileName.map { " from \($0)" } ?? "" }
-    /// What the copy is as Figma sees it: "1 Figma layer from …", "Figma layers cut from …".
     private var layersTitle: String {
         switch selection {
         case .layers(_, let more): return more.isEmpty ? "1 Figma layer\(from)" : "\(1 + more.count) Figma layers\(from)"
@@ -135,18 +106,12 @@ struct ClipboardFigmaCopy: Equatable {
         case .otherData: return "Figma clipboard data\(from)"
         }
     }
-    /// A copy that carries text is titled by its words, as a text item is.
     var title: String { carriedText.map(ClipboardSummary.title) ?? layersTitle }
-    /// Where a copy titled by its words came from: "Figma text from …" for one layer.
     var origin: String {
         if carriedText != nil, case .layers(_, let more) = selection, more.isEmpty { return "Figma text\(from)" }
         return layersTitle
     }
-    /// The quiet facts: where text came from, which editor, which site. Never a path or the file key.
     var facts: [String] { (carriedText == nil ? [] : [origin]) + [editor.name, site] }
-    /// The one explanation every surface shows: the history card, Quick Look,
-    /// the held magnet and an item's info. No key: ⌃⌘V pastes whatever is on
-    /// the clipboard, which need not be the item on screen.
     var explanation: String {
         let carriesText = carriedText != nil
         switch selection {
@@ -163,8 +128,6 @@ struct ClipboardFigmaCopy: Equatable {
                 : "Paste into Figma to get \(layers) back, editable. Other apps receive nothing from \(them); a plain-text paste gives a link to \(them) instead."
         }
     }
-    /// For a small magnet without room for the explanation. A held item is on
-    /// the clipboard, so here ⌃⌘V is the right key.
     var shortNote: String {
         let several = (layerCount ?? 1) > 1
         switch (selection, carriedText != nil) {
@@ -175,15 +138,10 @@ struct ClipboardFigmaCopy: Equatable {
         case (.layers, false), (.otherData, false): return "Paste into Figma. ⌃⌘V pastes a link."
         }
     }
-    /// The words, else the title, over the explanation, where a surface shows the link apart.
     var summary: String { "\(carriedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? title)\n\(explanation)" }
     var searchTerms: [String] { [fileName ?? "", "Figma", editor.name, site] }
 
-    // MARK: Reading the copy
-
-    /// The description opens near the start and the layers follow it; the buffer can run to megabytes.
     static let markerWindow = 8 << 10
-    /// The description grows by about 20 bytes per copied layer; this bounds it at about 50,000.
     static let figmetaLimit = 1 << 20
 
     private static func figmeta(in html: Data) -> [String: Any]? {
@@ -194,7 +152,6 @@ struct ClipboardFigmaCopy: Equatable {
               let json = Data(base64Encoded: Data(html[open.upperBound..<close.lowerBound])) else { return nil }
         return (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
     }
-    /// Figma's file keys are 22 to 128 letters and digits.
     private static func isFileKey(_ key: String) -> Bool {
         (22...128).contains(key.count) && key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
     }
@@ -202,7 +159,6 @@ struct ClipboardFigmaCopy: Equatable {
         (host == "figma.com" || host.hasSuffix(".figma.com"))
             && host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
     }
-    /// One entry per top-level layer, `<node ID>|…`; only the ID is public. Empty means a cut.
     private static func selection(_ nodes: String) -> Selection? {
         if nodes.isEmpty { return .cut }
         let ids = nodes.split(separator: ",").compactMap { entry -> String? in
@@ -212,8 +168,6 @@ struct ClipboardFigmaCopy: Equatable {
         guard let first = ids.first else { return nil }
         return .layers(first: first, more: Array(ids.dropFirst()))
     }
-    /// The file's name segment, only from a Figma page address for this same file.
-    /// Its node-id is not used: it is the tab's address, which lags the selection.
     private static func slug(sourceURL: String?, fileKey: String) -> String? {
         guard let sourceURL, let url = URL(string: sourceURL), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               let host = url.host?.lowercased(), isFigmaHost(host) else { return nil }
@@ -234,7 +188,6 @@ struct ClipboardFigmaCopy: Equatable {
     }
 }
 
-/// Printing a copy names what it is, never the file's address.
 extension ClipboardFigmaCopy: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     var description: String {
         let what: String

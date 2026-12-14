@@ -1,7 +1,5 @@
 import AppKit
 
-/// The sample history: its place, the seed, hand edits, the store's switch and the Terminal
-/// command. Named boards and temporary folders only; every byte is invented.
 @main enum SampleHistoryTests {
     static var count = 0
     static func check(_ value: Bool, _ why: String) { count += 1; precondition(value, "FAIL: \(why)") }
@@ -66,7 +64,6 @@ import AppKit
         check(!ClipboardSampleHistory.isProse(swatch), "a color is not prose")
         check(!ClipboardSampleHistory.isProse(links[0]), "a link is not prose")
 
-        // Interleaved as a real history would be, newest first.
         var history: [ClipboardEntry] = [file, app, short, swatch]
         for i in 0..<8 {
             history.append(prose[i])
@@ -83,6 +80,9 @@ import AppKit
         check(order == order.sorted(), "the real history's order is kept")
         check(seeded.first === prose[0] && seeded.contains { $0 === prose[5] } && !seeded.contains { $0 === prose[6] }, "the newest of each kind")
         check(ClipboardSampleHistory.seed(from: []).isEmpty, "an empty history seeds an empty sample")
+        prose[0].pin = .urgent(0)
+        check(ClipboardSampleHistory.seedRecords(from: history).allSatisfy { $0.pin == nil } && prose[0].isUrgent,
+              "a sample receives the selected payloads while the real history keeps its pin settings")
     }
 
     static func edits() {
@@ -93,6 +93,14 @@ import AppKit
         check(again.map(\.fingerprint) == [b, c, a].map(\.fingerprint), "adding a copy already there moves it, never twice")
         let full = (0..<ClipboardSampleHistory.capacity).map { record(text("Fixture \($0)")) }
         check(ClipboardSampleHistory.adding(c, to: full).count == ClipboardSampleHistory.capacity, "adding keeps the history's size")
+        var pinned = a
+        pinned.pin = .urgent(2)
+        let protected = ClipboardSampleHistory.adding(c, to: full + [pinned])
+        check(protected.count == ClipboardSampleHistory.capacity && protected.last?.pin == pinned.pin,
+              "adding a sample evicts an ordinary item before an old pinned sample")
+        check(ClipboardSampleHistory.adding(pinned, to: [b]).first?.pin == nil
+              && ClipboardSampleHistory.adding(a, to: [pinned, b]).first?.pin == .urgent(2),
+              "adding from real history keeps the sample's own pin state for new and repeated copies")
         check(ClipboardSampleHistory.moving([a, b, c], from: 3, to: 1)?.map(\.fingerprint) == [c, a, b].map(\.fingerprint), "move up")
         check(ClipboardSampleHistory.moving([a, b, c], from: 1, to: 3)?.map(\.fingerprint) == [b, c, a].map(\.fingerprint), "move down")
         check(ClipboardSampleHistory.moving([a, b, c], from: 0, to: 2) == nil && ClipboardSampleHistory.moving([a, b, c], from: 1, to: 4) == nil, "positions run from 1")
@@ -180,7 +188,6 @@ import AppKit
         showing = false
         check(run(["seed", "--replace"]) == 0 && trashed.count == 2 && titles(sampleURL).count == 3, "--replace trashes the old sample")
         check(run([]) == 64 && run(["move", "1"]) == 64 && run(["dance"]) == 64, "malformed commands print the usage")
-        // The sample lives in its store folder: an unreadable index is an unreadable sample.
         try? Data("not a plist".utf8).write(to: ClipboardHistoryFile.storeFolder(for: sampleURL).appendingPathComponent("Index.plist"))
         check(run(["list"]) == 1 && lines.first?.contains("could not be read") == true, "an unreadable sample is reported, not replaced")
     }

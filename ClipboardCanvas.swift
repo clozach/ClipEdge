@@ -1,11 +1,8 @@
 import AppKit
 
-/// What a step past the end of a list does: stop at that end (the arrows), or go round to the
-/// other end (the ⌥⌘\ window's shortcut, pressed again, and its Send to list).
 enum ClipboardListEnds {
     case stop, wrap
 
-    /// Where `index` lands in a list of `count` (at least one).
     func index(_ index: Int, count: Int) -> Int {
         switch self {
         case .stop: return min(max(0, index), count - 1)
@@ -14,37 +11,31 @@ enum ClipboardListEnds {
     }
 }
 
-/// One keyboard stop for the list/grid. Arrow keys move its visible selection.
 final class ClipboardCanvas: NSView {
     var tiles: [ClipboardTile] = []
     var columns = 1
+    var pinsOnly = false { didSet { if oldValue != pinsOnly { tiles.forEach { $0.pinControls?.refresh() }; endPinDrag() } } }
+    var onTogglePin: (ClipboardEntry) -> Void = { _ in }
+    var onToggleUrgency: (ClipboardEntry) -> Void = { _ in }
+    var onMoveUrgent: (UUID, UUID, Bool) -> Void = { _, _, _ in }
+    let pinDrag = ClipboardPinDrag()
     private(set) var selectedID: UUID?
     private(set) var liftedID: UUID?
-    /// The row whose deletion waits for a second press, as its container holds it (the window's
-    /// waiting delete; the drawer asks in an alert, so nothing waits there). Read, never kept: what
-    /// lets go of it in the container lets go of it in the row.
     var armed: () -> UUID? = { nil }
     var armedID: UUID? { armed() }
-    /// Multi-select's marks, as the list holds them. Read, never kept, as `armed` is.
     var marking: () -> ClipboardMarking = { .off }
-    /// Its container's keys.
     let keymap: ClipboardKeymap
-    /// Where its container's keyboard rests: on these cards (the drawer), which take it, or in the
-    /// search (the window), which a click on a row leaves it in.
     let home: ClipboardKeyboardHome
-    /// The container's answer to an action on an entry (a key's is the chosen entry, nil when the
-    /// list is empty): true when it acted, false to pass a key on.
     var answer: (ClipboardBrowserAction, ClipboardEntry?) -> Bool = { _, _ in false }
     var onSelect: ((ClipboardEntry) -> Void)?
     var onNavigate: (() -> Void)?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { home == .tiles }
     var selected: ClipboardTile? { tiles.first { $0.entry.id == selectedID } ?? tiles.first }
-    /// Cards that appear or scroll under a still pointer must not take the selection from the
-    /// keyboard: a hover counts only once the pointer has moved since the list or a key last
-    /// moved the cards or the selection (the window's rule since 2026-10-04; the drawer's too, 2026-10-11).
     var pointer: () -> NSPoint = { NSEvent.mouseLocation }
     private var pointerAtRest: NSPoint?
+    private(set) var hover = ClipboardHover.none
+    private var hoverTracking: NSTrackingArea?
     var hoverChooses: Bool { pointer() != pointerAtRest }
     private func keyboardTookSelection() { pointerAtRest = pointer() }
 
@@ -52,29 +43,20 @@ final class ClipboardCanvas: NSView {
         self.keymap = keymap
         self.home = home
         super.init(frame: .zero)
+        registerForDraggedTypes([ClipboardPinDrag.type])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { scrollObserver.map(NotificationCenter.default.removeObserver) }
 
-    // MARK: Rows near what shows
-
-    /// Only the cards within a screen of what shows are in the view tree (2026-10-16): a history of
-    /// thousands would otherwise lay out, track and draw every one. The rest are dormant shells
-    /// (`ClipboardTile`), placed but not attached. Runs after each layout and each scroll.
     func attachVisible() {
-        // What the scroll view shows, not `visibleRect`: that is also clipped by the window, and the
-        // drawer's window is the tab's size while it is closed, so only the top row counted as shown;
-        // opening grows the window without a layout, and the rest never arrived (2026-10-16).
         let shown = enclosingScrollView?.documentVisibleRect ?? visibleRect
         let near = shown.isEmpty ? shown : shown.insetBy(dx: 0, dy: -max(shown.height, 300))
-        // A card not yet placed (an empty frame at the origin) is not near anything.
         let wanted = tiles.filter { !$0.frame.isEmpty && $0.frame.intersects(near) }
         let keep = Set(wanted.map(ObjectIdentifier.init))
         for case let tile as ClipboardTile in subviews where !keep.contains(ObjectIdentifier(tile)) { tile.removeFromSuperview() }
-        // Under those already there, so a card raised for its move stays on top.
         for tile in wanted where tile.superview !== self { addSubview(tile, positioned: .below, relativeTo: nil) }
+        pointerMoved()
     }
-    /// Whether a card is in the view tree now.
     func isAttached(_ tile: ClipboardTile) -> Bool { tile.superview === self }
     private var scrollObserver: NSObjectProtocol?
     override func viewDidMoveToSuperview() {
@@ -96,10 +78,7 @@ final class ClipboardCanvas: NSView {
         if reveal, let selected { scrollToVisible(selected.frame.insetBy(dx: -3, dy: -3)) }
         if let selected { onSelect?(selected.entry) }
     }
-    /// The container's waiting delete changed: the rows show and say it.
     func refreshArming() { tiles.forEach { $0.refreshSelection() } }
-    /// The marks changed: each card shows its circle (sliding aside as marking turns on or off,
-    /// when `animated`) and says whether it is selected.
     func refreshMarking(animated: Bool) { tiles.forEach { $0.refreshMarking(animated: animated) } }
     func reconcile(liftedID: UUID?) {
         self.liftedID = liftedID
@@ -114,25 +93,62 @@ final class ClipboardCanvas: NSView {
     override func resignFirstResponder() -> Bool {
         return true
     }
-    /// An arrow's step from the chosen entry, stopping at the ends, or going round them (the
-    /// window's shortcut). False when nothing is chosen.
     @discardableResult
     func step(_ action: ClipboardBrowserAction, ends: ClipboardListEnds = .stop) -> Bool {
         guard let delta = action.step(columns: columns), let selected, let index = tiles.firstIndex(of: selected) else { return false }
-        chooseByKey(tiles[ends.index(index + delta, count: tiles.count)].entry.id)
+        let target = selected.style == .color && ends == .stop
+            ? ClipboardColorGrid.neighbor(of: index, action: action, columns: columns, count: tiles.count)
+            : ends.index(index + delta, count: tiles.count)
+        chooseByKey(tiles[target].entry.id)
         return true
     }
-    /// A card chosen from the keyboard (an arrow, ⇧↑ ⇧↓), shown, and kept under a still pointer.
     func chooseByKey(_ id: UUID) {
         onNavigate?()
         keyboardTookSelection()
         choose(id)
     }
-    /// Its container's keys while the cards hold the keyboard (the drawer's); any other key passes on.
     override func keyDown(with event: NSEvent) {
         guard let action = keymap.action(for: event) else { super.keyDown(with: event); return }
         if event.isARepeat, action.waitsForNextPress { return }
         let acted = action.step(columns: columns) != nil ? step(action) : answer(action, selected?.entry)
         if !acted { super.keyDown(with: event) }
     }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hoverTracking.map(removeTrackingArea)
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved], owner: self)
+        addTrackingArea(area)
+        hoverTracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { pointerMoved() }
+    override func mouseMoved(with event: NSEvent) { pointerMoved() }
+    override func mouseExited(with event: NSEvent) { pointerMoved() }
+
+    func pointerMoved() {
+        guard let window, window.occlusionState.contains(.visible) else { return }
+        setHover(hover.moved(to: spot(at: convert(window.convertPoint(fromScreen: pointer()), from: nil))))
+    }
+    private func spot(at point: NSPoint) -> ClipboardHover.Spot {
+        let shown = enclosingScrollView?.documentVisibleRect ?? visibleRect
+        guard shown.contains(point), let tile = subviews.lazy.compactMap({ $0 as? ClipboardTile }).first(where: { $0.frame.contains(point) })
+        else { return .outside }
+        guard let controls = tile.pinControls else { return .row(tile.entry.id) }
+        let local = controls.convert(point, from: self)
+        if controls.pin.frame.contains(local) { return .pin(tile.entry.id) }
+        return controls.pin.frame.union(controls.fire.frame).contains(local) ? .pinBranch(tile.entry.id) : .row(tile.entry.id)
+    }
+    func setHover(_ new: ClipboardHover) {
+        guard new != hover else { return }
+        let old = hover
+        hover = new
+        if case .pin = new { ClipboardTileTooltip.shared.hide() }
+        let touched = Set([old.row, new.row].compactMap { $0 })
+        tiles.filter { touched.contains($0.entry.id) }.forEach { $0.pinControls?.refresh() }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { pinDrag.update(sender, in: self) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { pinDrag.clearMarker() }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { pinDrag.drop(sender, in: self) }
+    func endPinDrag() { pinDrag.reset() }
 }

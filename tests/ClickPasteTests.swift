@@ -1,12 +1,10 @@
 import AppKit
 import ApplicationServices
 
-/// No event taps, physical input, real activation, or clipboard writes.
 @main enum ClickPasteTests {
     private static var assertions = 0
     private static var failures: [String] = []
     private static let point = CGPoint(x: 100, y: 200)
-    /// A physical left-Command click: device bit and non-coalesced bit included.
     private static let realCommand = CGEventFlags(rawValue: 0x100108)
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
         assertions += 1
@@ -54,7 +52,6 @@ import ApplicationServices
             return click
         }()
         init() { click.start(observeSystemEvents: false) }
-        /// Defaults model the paste gesture: Command held through the click.
         func down(flags: CGEventFlags = .maskCommand) -> Bool { click.receive(type: .leftMouseDown, flags: flags, point: point) }
         func up(flags: CGEventFlags = .maskCommand, at location: CGPoint = point) -> Bool {
             click.receive(type: .leftMouseUp, flags: flags, point: location)
@@ -62,7 +59,6 @@ import ApplicationServices
         func drag(flags: CGEventFlags = .maskCommand) -> Bool {
             click.receive(type: .leftMouseDragged, flags: flags, point: CGPoint(x: 110, y: 205))
         }
-        /// The tap callback's path with a real, never-posted event.
         func deliver(_ type: CGEventType, flags: CGEventFlags, at location: CGPoint = point) -> CGEventFlags {
             let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location, mouseButton: .left)!
             event.flags = flags
@@ -113,7 +109,6 @@ import ApplicationServices
         check(released.events == ["paste:12345", "detach"], "early Command release delivers one paste")
     }
 
-    /// Al, 2026-10-02: unmodified clicks leave the cursor magnet untouched.
     private static func untouchedClicks() {
         let plain = Harness()
         plain.focused = 12_345
@@ -140,7 +135,6 @@ import ApplicationServices
         check(thenCommand.events == ["paste:12345", "detach"], "plain click, then Command-click, pastes once")
     }
 
-    /// Command is removed from the real event of an accepted press, and only there.
     private static func eventRewriting() {
         let h = Harness()
         h.focused = 12_345
@@ -181,7 +175,6 @@ import ApplicationServices
         check(!restarted.up(flags: [.maskCommand, .maskShift]), "a new magnet forgets the old press")
     }
 
-    /// A Command-click on a link or list row keeps its own meaning.
     private static func nativeCommandTargets() {
         let link = Harness()
         link.native = true; link.focused = 12_345
@@ -281,7 +274,6 @@ import ApplicationServices
         check(laterTarget.events == ["paste:54321", "detach"], "only the latest click's app receives paste")
     }
 
-    /// The window a click lands in, from a synthetic window list (front first).
     private static func windowLookup() {
         func window(_ owner: String, pid: Int32, number: Int, layer: Int, _ frame: CGRect, alpha: Double = 1) -> [String: Any] {
             [kCGWindowOwnerName as String: owner, kCGWindowOwnerPID as String: pid, kCGWindowNumber as String: number,
@@ -433,7 +425,6 @@ import ApplicationServices
         check(windowOnly.assessment == .retry("focus-not-content"), "window-only fallback requires exact focused window")
         windowOnly.sameWindow = true; windowOnly.hitPath = [.init(role: "AXButton"), windowOnly.focused!]
         check(windowOnly.assessment == .reject("control-click"), "known custom-app controls still reject window fallback")
-        // Claude's shape: groups over one window, no focused element exposed.
         var hidden = ClickPasteTarget.Snapshot(trusted: true, hitOwnedByTarget: true,
                                                hitPath: [.init(role: "AXScrollArea"), .init(role: "AXGroup", valueWritable: true), .init(role: "AXWindow")],
                                                point: point, pasteEnabled: true,

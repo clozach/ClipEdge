@@ -19,13 +19,35 @@ import AppKit
         color("hsl(120, 100%, 50%)", [0, 1, 0, 1])
         color("hsla(-120deg, 100%, 50%, .2)", [0, 0, 1, 0.2])
         color("hsl(480 100% 50% / 50%)", [0, 1, 0, 0.5])
-        for invalid in ["", "F6C0A6", "#12", "#12345", "#xyz", "#１２３", "Use #F6C0A6", "#fff\n#000", "rgb(256, 0, 0)", "rgb(-1, 0, 0)", "rgb(nan, 0, 0)", "rgb(1,2,3,4)", "rgba(1,2,3)", "rgb(1,,3)", "rgb(1 2 3 / 2)", "hsl(0, 1, .5)", "hsl(inf, 100%, 50%)", "rgb(1,2,3) trailing"] {
+        color("705447", [112/255, 84/255, 71/255, 1])
+        color(" f6c0a6\n", [246/255, 192/255, 166/255, 1])
+        for invalid in ["", "#12", "F6C0A", "F6C0A6F", "abc", "face", "20261109", "0x705447", "#705447 705447", "705447 px", "７０５４４７", "#12345", "#xyz", "#１２３", "Use #F6C0A6", "#fff\n#000", "rgb(256, 0, 0)", "rgb(-1, 0, 0)", "rgb(nan, 0, 0)", "rgb(1,2,3,4)", "rgba(1,2,3)", "rgb(1,,3)", "rgb(1 2 3 / 2)", "hsl(0, 1, .5)", "hsl(inf, 100%, 50%)", "rgb(1,2,3) trailing"] {
             expect(ClipboardColor.parse(invalid) == nil, "Reject \(invalid)")
         }
+        expect(ClipboardColor.hexLabel(ClipboardColor.parse("#abc")!) == "#AABBCC", "expand shorthand")
+        expect(ClipboardColor.hexLabel(ClipboardColor.parse("hsla(0, 100%, 50%, .5)")!) == "#FF000080", "preserve opacity in normalized HSL label")
+        for level in 0...255 {
+            let v = CGFloat(level) / 255
+            let fill = NSColor(srgbRed: v, green: v, blue: v, alpha: 1)
+            let ink = ClipboardColor.labelGray(on: fill, over: .white)
+            let linear: (CGFloat) -> CGFloat = { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            let a = linear(v), b = linear(ink.redComponent)
+            expect(ink.redComponent == ink.greenComponent && ink.greenComponent == ink.blueComponent &&
+                   (max(a, b) + 0.05) / (min(a, b) + 0.05) >= 4.5, "neutral readable ink at gray \(level)")
+        }
+        let clear = ClipboardColor.parse("#ff000000")!
+        expect(ClipboardColor.labelGray(on: clear, over: .white).redComponent < 0.5 &&
+               ClipboardColor.labelGray(on: clear, over: .black).redComponent > 0.5, "transparent fill uses its backing")
         let payload = ClipboardPayload(values: [(.string, Data("#F6C0A6".utf8))])
         let entry = ClipboardEntry(fingerprint: "color", capturedAt: Date(), payloads: [payload], title: "#F6C0A6", detail: "", kind: .text, thumbnail: nil)
         expect(entry.swatchColor != nil, "text color")
         expect(entry.plainTextForPaste == "#F6C0A6", "swatch preserves paste text")
+        let bare = ClipboardEntry(fingerprint: "bare", capturedAt: Date(), payloads: [ClipboardPayload(values: [(.string, Data("705447".utf8))])],
+                                  title: "705447", detail: "", kind: .text, thumbnail: nil)
+        expect(bare.swatchColor != nil && bare.title == "705447" && bare.plainTextForPaste == "705447" && ClipboardBrowserTab.text.includes(bare),
+               "a bare hex copy is a swatch that keeps its digits as title, paste text and Text-tab membership")
+        expect(ClipboardBrowserTab.colors.visible([bare, entry], query: "#705447").first === bare,
+               "search finds a bare color by its displayed hex label")
         expect(ClipboardBrowserTab.text.includes(entry), "color stays Text")
         expect(!ClipboardBrowserTab.images.includes(entry), "color stays out of Images")
         let file = ClipboardEntry(fingerprint: "file", capturedAt: Date(), payloads: [payload], title: "#F6C0A6", detail: "", kind: .file, thumbnail: nil)

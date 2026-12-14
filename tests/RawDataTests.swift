@@ -1,11 +1,6 @@
 import AppKit
 import QuickLookUI
 
-/// The back of a flipped card: how each flavor reads (text or bytes), the hex dump, the
-/// overview, item grouping, what Copy puts on the clipboard, the view (HTML never rendered,
-/// nothing cut short at the window card's and the drawer Quick Look's sizes, light and dark)
-/// and the flip between the two faces. Fixtures only: invented copies in the shapes real
-/// ones take, on a named pasteboard; real clipboard history is never read.
 @main enum RawDataTests {
     typealias Values = [(type: NSPasteboard.PasteboardType, data: Data)]
     private static var assertions = 0
@@ -15,18 +10,14 @@ import QuickLookUI
     }
     private static func settle(_ seconds: TimeInterval = 0.15) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
-    // MARK: Fixtures
-
     static let tokenType = NSPasteboard.PasteboardType("org.chromium.internal.source-rfh-token")
     static let unknown = NSPasteboard.PasteboardType("com.clipedge.fixture.unknown")
     static let utf16 = NSPasteboard.PasteboardType("public.utf16-plain-text")
     static let utf16External = NSPasteboard.PasteboardType("public.utf16-external-plain-text")
-    /// A browser frame token's shape: 24 bytes, zeros and high bytes among them. Invented.
     static let token = Data([0x00, 0x9F, 0x3C, 0xFF, 0x10, 0x00, 0x00, 0x00, 0x7A, 0x01, 0xC2, 0x05,
                              0x00, 0x00, 0x00, 0x00, 0xE4, 0x11, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00])
     static let markup = "<meta charset='utf-8'><span style=\"color:#333\">Scroll sync fixture</span><script>alert(1)</script><a href=\"https://example.com\">link</a>"
     static let address = "https://example.com/kk-events-fixture?view=week&t=fixture"
-    /// A web copy as a Chromium browser leaves it, in type-name order as ClipEdge captures it.
     static let webCopy: Values = [(tokenType, token), (ClipboardFlavors.sourceURL, Data(address.utf8)),
                                   (.html, Data(markup.utf8)), (.string, Data("Scroll sync fixture".utf8))]
 
@@ -60,10 +51,7 @@ import QuickLookUI
         print("Raw data tests passed (\(assertions) assertions)")
     }
 
-    // MARK: Text or bytes
-
     static func classification() {
-        // The web copy that prompted this: the token is bytes, the rest is text.
         let token = bytes(ClipboardRawData.content(of: Self.token, type: tokenType))
         check(token?.head == Self.token && token?.totalBytes == 24 && token?.remaining == 0, "the 24-byte frame token reads as bytes, all shown")
         check(token?.pictureSize == nil && token?.isUndecodableText == false && token?.notes == [], "a token has no notes")
@@ -76,11 +64,9 @@ import QuickLookUI
         check(ClipboardRawData.description(of: .html) == "HTML text", "UTType names HTML")
         check(ClipboardRawData.description(of: unknown) == nil, "an undeclared type has no name")
 
-        // Rich text is its source.
         let rtf = ClipboardWebCopies.rtf("Fixture rich note")[0]
         check(text(ClipboardRawData.content(of: rtf.data, type: rtf.type))?.shown == "{\\rtf1\\ansi Fixture rich note}", "RTF reads as its source")
 
-        // UTF-16: the plain-text type in host order without a mark, a mark wherever it leads.
         let greeting = "héllo 👋 wörld"
         let plain16 = text(ClipboardRawData.content(of: utf16(greeting), type: utf16))
         check(plain16?.shown == greeting && plain16?.encoding == .utf16(bigEndian: false) && plain16?.markLength == 0, "UTF-16 text without a mark is little-endian")
@@ -95,7 +81,6 @@ import QuickLookUI
         let utf8Marked = text(ClipboardRawData.content(of: Data([0xEF, 0xBB, 0xBF]) + Data("Fixture".utf8), type: unknown))
         check(utf8Marked?.shown == "Fixture" && utf8Marked?.markLength == 3, "a UTF-8 mark is read and dropped")
 
-        // Pictures are bytes, with their size.
         let png = ClipboardWebCopies.picture.png
         let picture = bytes(ClipboardRawData.content(of: png, type: .png))
         check(picture?.pictureSize == "96 × 64 pixels", "a PNG says its pixel size (\(picture?.pictureSize ?? "none"))")
@@ -103,14 +88,12 @@ import QuickLookUI
         check(bytes(ClipboardRawData.content(of: ClipboardWebCopies.picture.tiff, type: .tiff))?.pictureSize == "96 × 64 pixels", "a TIFF says its pixel size")
         check(bytes(ClipboardRawData.content(of: png, type: unknown))?.pictureSize == nil, "only picture types are decoded as pictures")
 
-        // A Figma copy: its HTML is text with the description and buffer markers in it, verbatim.
         let figma = ClipboardWebCopies.figma()
         let figmaHTML = figma.first { $0.type == .html }!
         let figmaText = text(ClipboardRawData.content(of: figmaHTML.data, type: .html))
         check(figmaText?.shown == String(decoding: figmaHTML.data, as: UTF8.self) && figmaText?.shown.contains("(figmeta)") == true, "a Figma copy's HTML reads as its markup")
         check(bytes(ClipboardRawData.content(of: figma.first { $0.type == tokenType }!.data, type: tokenType)) != nil, "a Figma copy's frame token is bytes")
 
-        // JSON and XML, declared or not; a binary property list is bytes.
         let json = #"{"fixture": true, "items": [1, 2, 3]}"#
         check(text(content(json, .init("public.json")))?.shown == json, "declared JSON is text")
         check(text(content(json, .init("com.clipedge.fixture.json")))?.shown == json, "undeclared JSON reads as text")
@@ -119,22 +102,18 @@ import QuickLookUI
         let binaryPlist = try! PropertyListSerialization.data(fromPropertyList: ["Fixture": true], format: .binary, options: 0)
         check(bytes(ClipboardRawData.content(of: binaryPlist, type: .init("com.apple.property-list"))) != nil, "a binary property list is bytes")
 
-        // Invalid UTF-8: bytes, and a text type that does not decode says so.
         let invalid = Data([0x41, 0xC3, 0x28, 0x42])
         check(bytes(ClipboardRawData.content(of: invalid, type: unknown))?.isUndecodableText == false, "undeclared invalid UTF-8 is plain bytes")
         let declaredInvalid = bytes(ClipboardRawData.content(of: invalid, type: .string))
         check(declaredInvalid?.isUndecodableText == true && declaredInvalid?.notes == ["Declared as text, but not valid UTF-8 or UTF-16."], "a text type that does not decode is bytes, and says why")
 
-        // Control characters decide undeclared text; format characters (emoji joiners) do not.
         check(text(content("one\ttwo\r\nthree\n", unknown)) != nil, "tabs and line ends are text")
         check(text(content("👩‍👩‍👧 family", unknown))?.shown == "👩‍👩‍👧 family", "emoji joiners are text")
         check(bytes(content("bell\u{07}", unknown)) != nil && bytes(content("del\u{7F}", unknown)) != nil && bytes(content("nul\u{0}", unknown)) != nil, "other control characters make bytes")
         check(text(content("bell\u{07}", .string)) != nil, "a declared text type keeps its control characters as text")
 
-        // Empty data.
         check(ClipboardRawData.content(of: Data(), type: .string) == .empty && ClipboardRawData.content(of: Data(), type: unknown) == .empty, "no bytes is empty, whatever the type")
 
-        // Over the cap: the first 64 KB shown, at a character boundary, and the note.
         let big = "a" + String(repeating: "é", count: 1_499_999) + "z"
         let bigData = Data(big.utf8)
         check(bigData.count == 3_000_000, "the large fixture is 3 MB")
@@ -150,8 +129,6 @@ import QuickLookUI
         lateControl[1_999_000] = 0x01
         check(bytes(ClipboardRawData.content(of: lateControl, type: unknown)) != nil, "a control character past the cap still makes undeclared data bytes")
 
-        // Validity and control characters come from one pass over the bytes, never the whole text decoded:
-        // valid exactly when Foundation reads the bytes, C0, DEL and C1 the control characters.
         let utf8Cases: [[UInt8]] = [[0xC0, 0xAF], [0xE0, 0x80, 0xAF], [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xF5, 0x80, 0x80, 0x80],
                                     [0xE2, 0x82], [0x80], [0xC2], [0xEF, 0xBF, 0xBE], [0x00], [0xC2, 0x85], [0xE2, 0x82, 0xAC], [0xF0, 0x9F, 0x91, 0x8B],
                                     Array("plain ✓ text 👩‍👩‍👧 é".utf8), [0x41, 0xF0, 0x9F, 0x91]]
@@ -175,8 +152,6 @@ import QuickLookUI
         check(roomyText?.shownBytes == ClipboardRawData.textCap && roomyText?.totalBytes == roomy.count && took < 2,
               "\(roomy.count.formatted()) undeclared bytes read as text, only the part shown decoded (\(String(format: "%.2f", took)) s)")
     }
-
-    // MARK: Hex dump
 
     static func hexDump() {
         let twenty = Data(0..<20)
@@ -206,8 +181,6 @@ import QuickLookUI
               && ClipboardRawDataView.bytesPerRow(fitting: 120) == 4 && ClipboardRawDataView.bytesPerRow(fitting: 0) == 4, "the widest row that fits is chosen")
     }
 
-    // MARK: Overview and items
-
     static func overviewAndItems() {
         let png = ClipboardWebCopies.picture.png
         let twoItems = entry([webCopy, [(.png, png)]], fingerprint: String(repeating: "ab", count: 32))
@@ -228,7 +201,6 @@ import QuickLookUI
         check(ClipboardRawData.size(24) == "24 bytes" && ClipboardRawData.size(1) == "1 byte", "small sizes are exact")
         check(ClipboardRawData.size(3_000_000) == "3 MB (\(3_000_000.formatted()) bytes)", "large sizes give both forms (\(ClipboardRawData.size(3_000_000)))")
 
-        // Kinds, in the words the card uses.
         check(ClipboardRawData.kindName(entry([webCopy])) == "Text", "a web copy with text is text")
         check(ClipboardRawData.kindName(entry([[(.png, png)]])) == "Picture", "a picture")
         check(ClipboardRawData.kindName(entry([ClipboardWebCopies.appDataWithPicture])) == "Picture, with Sketch data"
@@ -240,9 +212,6 @@ import QuickLookUI
         check(ClipboardRawData.kindName(entry([ClipboardWebCopies.bookkeepingOnly])) == "Clipboard item", "nothing readable")
     }
 
-    // MARK: Copy
-
-    /// One item holding this type alone (the pasteboard's own list adds legacy aliases).
     static func only(_ board: NSPasteboard, _ type: NSPasteboard.PasteboardType) -> Bool {
         board.pasteboardItems?.count == 1 && board.pasteboardItems?.first?.types == [type]
     }
@@ -272,8 +241,6 @@ import QuickLookUI
         check(ClipboardRawCopy.text("part").write(to: board) && board.string(forType: .string) == "part", "a selection copies as a plain string")
     }
 
-    // MARK: The view
-
     static func host(_ view: NSView, size: NSSize) -> NSPanel {
         let panel = HiddenPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         view.frame = NSRect(origin: .zero, size: size)
@@ -298,7 +265,8 @@ import QuickLookUI
         raw.show(sample)
         raw.layoutSubtreeIfNeeded()
         let blocks = raw.shownBlocks
-        check(blocks.map(\.number) == [1, 2, 3, 4, 5] && blocks.map(\.button) == ["Copy ⌥1", "Copy ⌥2", "Copy ⌥3", "Copy ⌥4", "Copy ⌥5"], "every flavor has Copy with its key")
+        check(blocks.map(\.number) == [1, 2, 3, 4, 5] && blocks.map(\.withKey) == ["Copy ⌥1", "Copy ⌥2", "Copy ⌥3", "Copy ⌥4", "Copy ⌥5"], "every flavor has Copy, its key as the button's tip")
+        check(blocks.allSatisfy { $0.button == "Copy" }, "the buttons show only their names")
         check(blocks.allSatisfy { $0.help.contains("(Option-\($0.number))") }, "each button says its key in words")
         check(raw.itemHeadings == ["Item 1 of 2", "Item 2 of 2"], "several items are headed")
         check(raw.overviewText.contains("Copied\t\(sample.fullDateTimeStamp)") && raw.overviewText.contains("SHA-256\tfixture-fingerprint"), "the overview shows its rows")
@@ -307,7 +275,6 @@ import QuickLookUI
         check(blocks[4].notes == "… \((png.count - 512).formatted()) more bytes\n96 × 64 pixels" || (png.count <= 512 && blocks[4].notes == "96 × 64 pixels"), "the picture's notes: the rest counted, its size (\(blocks[4].notes ?? ""))")
         check(ClipboardRawDataView(frame: .zero).itemHeadings.isEmpty, "a fresh view shows nothing")
 
-        // HTML is never rendered: the text storage holds the markup, character for character.
         let html = raw.contentView(of: 3)!
         check(html.string == markup && blocks[2].content == markup, "the HTML block holds its literal markup")
         check(!html.isRichText && !html.isEditable && html.isSelectable && !html.importsGraphics, "content views are plain, selectable and never editable")
@@ -324,18 +291,15 @@ import QuickLookUI
         check(figmaView.shownBlocks.contains { $0.content?.contains("<span data-metadata=\"<!--(figmeta)") == true }, "a Figma copy's HTML shows its hidden description as markup")
         withExtendedLifetime(figmaPanel) {}
 
-        // Copy by button, then by number; the button says what happened.
         raw.button(of: 2)!.performClick(nil)
         check(board.string(forType: .string) == address && copied == [2], "the button copies its flavor and tells the container")
-        check(raw.shownBlocks.map(\.button) == ["Copy ⌥1", "Copied ⌥2", "Copy ⌥3", "Copy ⌥4", "Copy ⌥5"], "the copied flavor's button says so")
+        check(raw.shownBlocks.map(\.withKey) == ["Copy ⌥1", "Copied ⌥2", "Copy ⌥3", "Copy ⌥4", "Copy ⌥5"], "the copied flavor's button says so")
         check(raw.copyFlavor(number: 1) && board.data(forType: tokenType) == token && raw.copiedNumber == 1, "copying by number")
-        check(raw.shownBlocks[1].button == "Copy ⌥2" && raw.shownBlocks[0].button == "Copied ⌥1", "only the last copy says Copied")
+        check(raw.shownBlocks[1].withKey == "Copy ⌥2" && raw.shownBlocks[0].withKey == "Copied ⌥1", "only the last copy says Copied")
         check(!raw.copyFlavor(number: 6) && !raw.copyFlavor(number: 0) && copied == [2, 1], "no such flavor, no copy")
         raw.show(sample)
-        check(raw.copiedNumber == nil && raw.shownBlocks[0].button == "Copy ⌥1", "a new show forgets the copy")
+        check(raw.copiedNumber == nil && raw.shownBlocks[0].withKey == "Copy ⌥1", "a new show forgets the copy")
 
-        // What a container keeps showing: the same entry copied again (only its time moves) keeps its
-        // parts, *Copied* and the overview's new time; another entry starts over; nothing clears it.
         raw.copyFlavor(number: 2)
         let keptText = raw.contentView(of: 3)
         sample.capturedAt = sample.capturedAt.addingTimeInterval(3_600)
@@ -348,7 +312,6 @@ import QuickLookUI
         check(raw.entryID == nil && raw.shownBlocks.isEmpty, "and nothing clears it")
         raw.show(sample)
 
-        // Selection and its keys: just the selected part, as plain text.
         let plain = raw.contentView(of: 4)!
         check(panel.makeFirstResponder(plain), "a content view takes the keyboard when clicked")
         plain.setSelectedRange(NSRange(location: 7, length: 4))
@@ -361,22 +324,19 @@ import QuickLookUI
         panel.makeFirstResponder(nil)
         check(!raw.handleEditingKey(key("c", .command, code: 8, in: panel)) && raw.selectedText == nil, "with the keyboard elsewhere, nothing is handled")
 
-        // Keys come from the container; flavors past nine have none; an empty flavor cannot copy.
         let many: Values = (0..<11).map { (NSPasteboard.PasteboardType("com.clipedge.fixture.flavor\(String(format: "%02d", $0))"), $0 == 10 ? Data() : Data("value \($0)".utf8)) }
         let keyed = ClipboardRawDataView(frame: .zero, keys: { $0 <= 9 ? ClipboardKeyLabel(shown: "⌃\($0)", spoken: "Control-\($0)") : nil }, pasteboard: board)
         let keyedPanel = host(keyed, size: NSSize(width: 470, height: 340))
         keyed.show(entry([many]))
         keyed.layoutSubtreeIfNeeded()
         let keyedBlocks = keyed.shownBlocks
-        check(keyedBlocks[0].button == "Copy ⌃1" && keyedBlocks[8].button == "Copy ⌃9" && keyedBlocks[0].help.contains("(Control-1)"), "the container's keys title the buttons")
-        check(keyedBlocks[9].button == "Copy" && keyedBlocks[9].help.contains("Only the first nine flavors have keys"), "the tenth flavor has no key and says so")
+        check(keyedBlocks[0].withKey == "Copy ⌃1" && keyedBlocks[8].withKey == "Copy ⌃9" && keyedBlocks[0].help.contains("(Control-1)"), "the container's keys title the buttons")
+        check(keyedBlocks[9].withKey == "Copy" && keyedBlocks[9].help.contains("Only the first nine flavors have keys"), "the tenth flavor has no key and says so")
         check(!keyedBlocks[10].isEnabled && keyedBlocks[10].content == nil && keyedBlocks[10].notes == "Empty: this flavor holds no bytes."
               && keyedBlocks[10].help.hasPrefix("Nothing to copy"), "an empty flavor shows no box and cannot copy, and says why")
         check(keyed.itemHeadings.isEmpty, "one item has no heading")
         withExtendedLifetime(keyedPanel) {}
 
-        // A copy of many items (Finder's of many files): a batch of flavors built at once, the rest as the
-        // column is scrolled near its end, each read only when built.
         let manyItems = (1...60).map { [(NSPasteboard.PasteboardType.string, Data("Item \($0) of a many-item fixture".utf8))] as Values }
         let batched = ClipboardRawDataView(frame: .zero, pasteboard: board)
         let batchedPanel = host(batched, size: NSSize(width: 470, height: 340))
@@ -400,7 +360,6 @@ import QuickLookUI
               "scrolling down builds the rest, in order, each below the last (\(pages) pages)")
         withExtendedLifetime(batchedPanel) {}
 
-        // The 3 MB text: its first 64 KB, the note, and still quick enough to flip to.
         let big = "a" + String(repeating: "é", count: 1_499_999) + "z"
         let started = Date()
         raw.show(entry([[(.string, Data(big.utf8))]]))
@@ -410,7 +369,6 @@ import QuickLookUI
         check(elapsed < 2, "a 3 MB text shows in under two seconds (\(String(format: "%.2f", elapsed)) s)")
         check(raw.copyFlavor(number: 1) && board.string(forType: .string) == big, "and copies all of it")
 
-        // Nothing cut short, in the window's card and in the drawer's Quick Look, light and dark.
         for theme in [NSAppearance.Name.aqua, .darkAqua] {
             app.appearance = NSAppearance(named: theme)
             for (place, size, perRow) in [("window card", NSSize(width: 470, height: 340), 8), ("drawer Quick Look", NSSize(width: 640, height: 520), 16)] {
@@ -421,7 +379,6 @@ import QuickLookUI
                 built.layoutSubtreeIfNeeded()
                 expectLaidOut(built, "\(place), \(theme == .darkAqua ? "dark" : "light")", bytesPerRow: perRow)
                 expectPainted(built, dark: theme == .darkAqua, "\(place) built \(theme == .darkAqua ? "dark" : "light")")
-                // Switch appearance after building: the surfaces follow.
                 let other: NSAppearance.Name = theme == .aqua ? .darkAqua : .aqua
                 app.appearance = NSAppearance(named: other)
                 settle(0.05)
@@ -435,8 +392,6 @@ import QuickLookUI
         withExtendedLifetime(panel) {}
     }
 
-    /// Every label shows all of its words, every button its whole title, every text all of its
-    /// lines; a hex dump's rows never wrap; nothing reaches past the column or overlaps.
     static func expectLaidOut(_ view: ClipboardRawDataView, _ moment: String, bytesPerRow: Int) {
         let column = view.documentFrame
         check(abs(column.width - view.visibleWidth) < 0.5, "\(moment): the column is as wide as what shows, so nothing scrolls sideways")
@@ -459,7 +414,7 @@ import QuickLookUI
             check(needed <= label.frame.height + 0.5, "\(moment): the label \"\(label.stringValue.prefix(40))\" shows all its lines (\(needed) > \(label.frame.height))")
         }
         for button in descendants(view).compactMap({ $0 as? NSButton }) where !button.isHiddenOrHasHiddenAncestor {
-            check(button.frame.width >= button.intrinsicContentSize.width, "\(moment): \(button.title) shows its whole title")
+            check(button.frame.width >= button.intrinsicContentSize.width, "\(moment): \((button as? ClipboardButton)?.name ?? button.title) shows its whole title")
         }
         var dumps = 0
         for text in descendants(view).compactMap({ $0 as? NSTextView }) where !text.isHiddenOrHasHiddenAncestor {
@@ -478,8 +433,6 @@ import QuickLookUI
         check(dumps == 3, "\(moment): the token, the PNG and the TIFF are dumped (\(dumps))")
     }
 
-    /// Each painted part (the content boxes) shows its ground in its own appearance, and the
-    /// text inside reads against it.
     static func expectPainted(_ view: ClipboardRawDataView, dark: Bool, _ moment: String) {
         let isDark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         check(isDark == dark, "\(moment): AppKit gave the view the \(dark ? "dark" : "light") appearance")
@@ -495,7 +448,6 @@ import QuickLookUI
             let ground = luminance(actual)
             check(dark ? ground < 0.3 : ground > 0.9, "\(moment): a box's ground reads \(dark ? "dark" : "light") (\(ground))")
         }
-        // The first box's text stands out from its ground.
         guard let box = surfaces.first else { return }
         let rep = box.bitmapImageRepForCachingDisplay(in: box.bounds)!
         box.cacheDisplay(in: box.bounds, to: rep)
@@ -511,9 +463,6 @@ import QuickLookUI
         return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
     }
 
-    // MARK: The flip
-
-    /// Work the flip schedules, run by hand.
     final class Steps {
         var pending: [(delay: TimeInterval, work: () -> Void)] = []
         func next() { pending.removeFirst().work() }
@@ -524,7 +473,6 @@ import QuickLookUI
         face.surface = ClipboardSurface(fill: .init(color: color))
         return face
     }
-    /// The snapshot's colour at its middle: red or blue.
     static func middle(_ image: NSImage?) -> NSColor? {
         guard let rep = image?.representations.first as? NSBitmapImageRep else { return nil }
         return rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB)
@@ -533,14 +481,12 @@ import QuickLookUI
     static func isBlue(_ color: NSColor?) -> Bool { (color?.blueComponent ?? 0) > 0.8 && (color?.redComponent ?? 1) < 0.4 }
 
     static func flip(_ app: NSApplication) {
-        // Which transition, as a table.
         check(ClipboardFlipView.transition(animated: true, reducesMotion: false, canDraw: true, snapshottable: true) == .turn, "a turn by default")
         check(ClipboardFlipView.transition(animated: true, reducesMotion: true, canDraw: true, snapshottable: true) == .crossfade, "Reduce Motion crossfades")
         check(ClipboardFlipView.transition(animated: true, reducesMotion: false, canDraw: true, snapshottable: false) == .crossfade, "a face that cannot be snapshotted crossfades")
         check(ClipboardFlipView.transition(animated: false, reducesMotion: false, canDraw: true, snapshottable: true) == .instant, "asked for at once, instant")
         check(ClipboardFlipView.transition(animated: true, reducesMotion: true, canDraw: false, snapshottable: true) == .instant, "not drawn anywhere, instant")
 
-        // Quick Look's preview cannot be snapshotted; a hidden one does not count.
         let quickLook = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
         let preview = QLPreviewView(frame: quickLook.bounds, style: .normal)!
         quickLook.addSubview(preview)
@@ -548,7 +494,6 @@ import QuickLookUI
         preview.isHidden = true
         check(ClipboardFlipView.drawsItself(quickLook) && ClipboardFlipView.drawsItself(NSView()), "a hidden preview, or none, draws itself")
 
-        // Outside a window: at once.
         let loose = ClipboardFlipView(front: face(.systemRed), back: face(.systemBlue))
         var landed: [ClipboardFlipView.Side] = []
         loose.onTurned = { landed.append($0) }
@@ -556,7 +501,6 @@ import QuickLookUI
         loose.flip()
         check(loose.side == .back && loose.turning == nil && loose.front.isHidden && !loose.back.isHidden && landed == [.back], "outside a window it turns at once")
 
-        // In a window: the rotation, from snapshots, swapping halfway.
         app.appearance = NSAppearance(named: .aqua)
         let flip = ClipboardFlipView(front: face(.systemRed), back: face(.systemBlue))
         let steps = Steps()
@@ -587,7 +531,6 @@ import QuickLookUI
         steps.drain()
         check(flip.side == .front && !flip.front.isHidden && flip.back.isHidden && turned == [.back, .front], "and lands on the front")
 
-        // Reduce Motion: a crossfade, both faces drawn, then the outgoing one hides.
         flip.reducesMotion = { true }
         flip.flip()
         check(flip.turning == .crossfade && !flip.front.isHidden && !flip.back.isHidden && flip.turningImage == nil, "Reduce Motion crossfades, without a turning snapshot")
@@ -596,7 +539,6 @@ import QuickLookUI
         check(flip.turning == nil && flip.front.isHidden && !flip.back.isHidden && flip.front.alphaValue == 1 && flip.back.alphaValue == 1, "the crossfade lands opaque on the back")
         flip.reducesMotion = { false }
 
-        // A face that cannot be snapshotted crossfades too.
         flip.canSnapshot = { $0 !== flip.front }
         flip.flip()
         check(flip.turning == .crossfade, "an unsnapshottable face crossfades")
@@ -604,7 +546,6 @@ import QuickLookUI
         check(flip.side == .front && !flip.front.isHidden, "and lands")
         flip.canSnapshot = ClipboardFlipView.drawsItself
 
-        // A second flip mid-turn lands the first at once and turns back; the first's work does nothing.
         flip.flip()
         let stale = steps.pending
         steps.pending = []
@@ -616,7 +557,6 @@ import QuickLookUI
         steps.drain()
         check(flip.side == .front && !flip.front.isHidden && flip.back.isHidden && flip.turning == nil, "the second turn lands on the front")
 
-        // show(_:) is at once, mid-turn too: every opening starts on the front.
         flip.flip()
         flip.show(.front)
         check(flip.side == .front && flip.turning == nil && !flip.front.isHidden && flip.back.isHidden && flip.turningImage == nil, "show(.front) lands on the front at once")
@@ -625,7 +565,6 @@ import QuickLookUI
         flip.show(.front)
         check(flip.side == .front, "showing the side already showing changes nothing")
 
-        // The snapshot is upright: a face red above and blue below turns that way up.
         let split = ClipboardSurfaceView(frame: .zero)
         split.surface = ClipboardSurface(fill: .init(color: .systemBlue))
         let upper = ClipboardSurfaceView(frame: .zero)
@@ -644,14 +583,12 @@ import QuickLookUI
         steps.drain()
         withExtendedLifetime(uprightPanel) {}
 
-        // Hidden (Send to has the card's place): at once.
         flip.isHidden = true
         flip.flip()
         check(flip.side == .back && flip.turning == nil && steps.pending.isEmpty, "a hidden flip view turns at once")
         flip.isHidden = false
         flip.show(.front)
 
-        // The default scheduler: a real turn completes on the run loop.
         let real = ClipboardFlipView(front: face(.systemRed), back: ClipboardRawDataView(frame: .zero))
         real.reducesMotion = { false }
         (real.back as! ClipboardRawDataView).show(entry([webCopy]))
@@ -659,7 +596,6 @@ import QuickLookUI
         real.layoutSubtreeIfNeeded()
         real.flip()
         check(real.turning == .turn, "the raw data view can be snapshotted")
-        // Polled, not timed: a busy machine delays both halves alike, and each half lasts 0.175 s.
         var backSnapshot: NSBitmapImageRep?
         let deadline = Date().addingTimeInterval(3)
         while real.turning != nil, Date() < deadline {
@@ -681,7 +617,6 @@ import QuickLookUI
     }
 }
 
-/// A real window that is never ordered on screen.
 private final class HiddenPanel: NSPanel {
     private var fixtureVisible = false
     override var isVisible: Bool { fixtureVisible }

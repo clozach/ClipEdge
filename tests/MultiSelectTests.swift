@@ -1,10 +1,5 @@
 import AppKit
 
-/// Multi-select in the drawer and the ⌥⌘\ window (Al, 2026-10-12, in place of Delete all): the keys,
-/// Select / Done, Return and clicks marking, the circles and their slide, the selection's actions
-/// in the window's card place and beside the drawer, Esc's rung, and 🚨 above all that a delete
-/// asks first and only ever removes cards still marked, still shown and still in the history.
-/// Named pasteboards and fixture panels only; keys go through each container's own key path.
 @main enum MultiSelectTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -15,12 +10,10 @@ import AppKit
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
                          characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
     }
-    /// The same key held down: the system's repeat of it.
     private static func held(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], _ characters: String = "") -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
                          characters: characters, charactersIgnoringModifiers: characters, isARepeat: true, keyCode: code)!
     }
-    /// A made-up maintainer vault, so ⌥⌘A has somewhere it could write; nothing is written to it here.
     private static func makeAsker(_ board: NSPasteboard) -> (asker: ClipboardPreviewAsker, root: URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ClipEdge-multiselect-vault-\(UUID().uuidString)", isDirectory: true)
         let tools = root.appendingPathComponent("projects/clipedge/src/tools", isDirectory: true)
@@ -29,19 +22,16 @@ import AppKit
         let vault = ClipboardPreviewBriefVault(publisherTool: tools.appendingPathComponent("publisher.sh"))!
         return (ClipboardPreviewAsker(vault: vault, pasteboard: board, open: { _ in }), root)
     }
-    /// Every action whole and inside the panel's 14-point inset, every line of its words shown, its
-    /// list of what is marked above the buttons, nothing overlapping, and the panel as tall as all that.
     private static func expectLaidOut(_ panel: ClipboardSelectionPanel, _ moment: String) {
-        // Laid out as its window would be before it draws: the container places it, then it its parts.
         panel.window?.contentView?.layoutSubtreeIfNeeded()
         panel.layoutSubtreeIfNeeded()
-        let inner = panel.bounds.insetBy(dx: 14, dy: 0)
+        let inner = panel.bounds.insetBy(dx: ClipboardDesign.groupInset, dy: 0)
         var frames: [NSRect] = []
         for shown in panel.shownButtons {
             guard let button = panel.button(shown.action) else { continue }
             check(button.frame.minX >= inner.minX - 0.5 && button.frame.maxX <= inner.maxX + 0.5 && button.frame.maxY <= panel.bounds.maxY + 0.5,
-                  "\(moment): \(button.title) sits inside the panel (\(button.frame) in \(panel.bounds))")
-            check(button.frame.width >= button.intrinsicContentSize.width, "\(moment): \(button.title) shows its whole title")
+                  "\(moment): \(shown.title) sits inside the panel (\(button.frame) in \(panel.bounds))")
+            check(button.frame.width >= button.intrinsicContentSize.width, "\(moment): \(shown.title) shows its whole title")
             frames.append(button.frame)
         }
         for label in panel.subviews.compactMap({ $0 as? NSTextField }) where !label.isHidden {
@@ -92,8 +82,6 @@ import AppKit
         print("PASS: \(assertions) multi-select assertions; named boards, fixture panels, keys through each container's own path")
     }
 
-    // MARK: Keys
-
     private static func keymapChecks() {
         let window = ClipboardKeymap.window, drawer = ClipboardKeymap.drawer
         check(window.action(for: key(1, .command, "s")) == .selecting && window.action(for: key(0, [.shift, .command], "a")) == .markAll,
@@ -121,8 +109,6 @@ import AppKit
         check(ClipboardMarkClick(.command) == .toggle && ClipboardMarkClick(.shift) == .range && ClipboardMarkClick([]) == nil
               && ClipboardMarkClick([.command, .shift]) == nil && ClipboardMarkClick(.option) == nil, "only ⌘-click and ⇧-click mark")
     }
-
-    // MARK: Store, paste and bulk helpers
 
     private static func storeChecks() {
         let (store, board) = store(["Ash", "Beech", "Cedar"])
@@ -164,8 +150,6 @@ import AppKit
         ClipboardBulkActions.open(shown, with: { _, done in done(nil) }, failed: { said.append($0) })
         check(said.isEmpty, "with nothing failing, nothing is said")
 
-        // Whether a card has text, answered without reading an HTML-only copy in full, agrees with
-        // the text a plain paste inserts, for every kind of copy; the panel's reasons read it once.
         func make(_ values: [(type: NSPasteboard.PasteboardType, data: Data)]) -> ClipboardEntry {
             let payloads = [ClipboardPayload(values: values)], summary = ClipboardSummary.make(from: payloads)
             return ClipboardEntry(fingerprint: UUID().uuidString, capturedAt: Date(), payloads: payloads, title: summary.title,
@@ -184,8 +168,6 @@ import AppKit
               "the panel's reasons, read once, are each action's own")
         check(ClipboardBulkActions.reasons(ClipboardSelectionPanel.catalog, []).values.allSatisfy { $0 == "Nothing is selected." }, "with nothing marked, nothing can act")
     }
-
-    // MARK: The window
 
     private struct Window {
         let store: ClipboardStore, board: NSPasteboard, history: ClipboardHistoryController, panel: TestPanel
@@ -240,8 +222,9 @@ import AppKit
               "Return marks the chosen row instead of pasting")
         check(!actions.isHidden && !view.showsCard && actions.headingText == "1 selected" && rows.tiles[0].accessibilityValue() as? String == "selected",
               "the selection's actions take the card's place, and the row says it is selected")
-        check(titles() == ["Copy as text ⌘C", "Paste as text ⌃⌘⏎", "Open in Preview ⌘O", "Delete 1… ⌘⌫", "Select all ⇧⌘A"],
-              "the window's actions, each with its key: \(titles())")
+        check(titles() == ["Copy as text", "Paste as text", "Open in Preview", "Delete 1…", "Select all"]
+              && actions.shownButtons.map(\.key) == ["⌘C", "⌃⌘⏎", "⌘O", "⌘⌫", "⇧⌘A"],
+              "the window's actions show their names; each key is its tip: \(titles())")
         check(actions.shownButtons.allSatisfy { $0.enabled } && actions.subviews.compactMap { $0 as? NSButton }.allSatisfy(\.refusesFirstResponder),
               "every action can act, and none takes the keyboard from the search")
         check(actions.listedTitles == "• \(first.title)", "the panel names what is marked, whole: \(actions.listedTitles)")
@@ -259,20 +242,21 @@ import AppKit
         check(list.marking.marked == [0, 2, 3].map { rows.tiles[$0].entry.id }, "⇧-click marks the range from the anchor (the row clicked last), keeping the rest")
         click(rows.tiles[2], .command)
         check(list.marking.marked == [0, 3].map { rows.tiles[$0].entry.id } && rows.selected === rows.tiles[2], "⌘-click unmarks one, choosing it")
+        var asked: ClipboardEntry?
+        history.onAsk = { item, _ in asked = item }
         history.previewAsker = asker
-        check(press(48) && !history.isSending && press(0, [.option, .command], "a") && !history.isAsking, "Tab and ⌥⌘A do nothing for a set, a maintainer copy's too")
+        check(press(48) && !history.isSending && press(0, [.option, .command], "a") && asked == nil, "Tab and ⌥⌘A do nothing for a set, a maintainer copy's too")
         history.previewAsker = nil
         check(press(53) && !list.marking.isOn && rows.tiles.allSatisfy { !$0.showsCircle && $0.accessibilityValue() == nil && $0.toolTip == $0.tooltipText } && view.showsCard,
               "Esc ends selecting, every mark let go, the card back")
         check(view.footer.items.count == 7 && !view.footer.hintText.lowercased().contains("esc"), "the footer's actions come back")
 
-        // ⌘-click from browsing turns marking on; ⇧↓ marks the chosen row and the next, choosing it.
         click(rows.tiles[4], .command)
         check(list.marking == .on(marked: [rows.tiles[4].entry.id], anchor: rows.tiles[4].entry.id), "⌘-click with marking off turns it on and marks that row")
         check(press(125, .shift) && list.marking.marked == rows.tiles[4...5].map(\.entry.id) && rows.selected === rows.tiles[5], "⇧↓ marks the next row and chooses it")
         check(press(126, .shift) && press(126, .shift) && list.marking.marked == rows.tiles[3...5].map(\.entry.id) && rows.selected === rows.tiles[3],
               "⇧↑ goes back, keeping the marks and adding the newer row")
-        check(press(0, [.shift, .command], "a") && list.marking.marked.count == rows.tiles.count && titles().last == "Select none ⇧⌘A", "⇧⌘A marks every row shown")
+        check(press(0, [.shift, .command], "a") && list.marking.marked.count == rows.tiles.count && titles().last == "Select none", "⇧⌘A marks every row shown")
         check(actions.listedTitles.components(separatedBy: "\n").count == rows.tiles.count, "the panel names every one of them")
         view.layoutSubtreeIfNeeded()
         expectLaidOut(actions, "the window's panel, every row marked")
@@ -282,7 +266,6 @@ import AppKit
         press(1, .command, "s")
         check(!list.marking.isOn, "Done turns marking off")
 
-        // Copy as text: the marked rows' text, in the order shown, one copy; the window closes.
         press(1, .command, "s")
         rows.tiles[2].onPick?(); rows.tiles[0].onPick?()
         let marked = [rows.tiles[0].entry, rows.tiles[2].entry]
@@ -292,7 +275,6 @@ import AppKit
         history.hotKeyPressed()
         check(!list.marking.isOn && rows.tiles.allSatisfy { !$0.showsCircle }, "every opening starts with marking off")
 
-        // Paste as text: lent for one paste into the app the window opened over.
         press(1, .command, "s"); press(36); press(125); press(36)
         let pasted = list.markedEntries
         let countBefore = store.entries.count
@@ -308,13 +290,11 @@ import AppKit
         check(press(36, [.control, .command]) && history.isVisible && list.marking.isOn, "and its key does nothing but beep")
         target = ClipboardPaster.Target(pid: 500) {}
 
-        // Open in Preview: each, from the panel's button as from ⌘O.
         press(125); press(36)
         let toOpen = list.markedEntries.map(\.id)
         actions.button(.open)?.performClick(nil)
         check(opened == toOpen && !history.isVisible && errors.isEmpty, "Open in Preview opens each marked row and closes the window")
 
-        // ⌘S held down does not flicker.
         history.hotKeyPressed()
         let heldS = held(1, .command, "s")
         press(1, .command, "s")
@@ -323,7 +303,6 @@ import AppKit
         press(1, .command, "s")
         history.close()
 
-        // The panel's buttons answer as their keys do; Select toggles from its click too.
         history.hotKeyPressed()
         view.selectButton.performClick(nil)
         check(list.marking.isOn, "a click on Select turns marking on")
@@ -333,24 +312,20 @@ import AppKit
         view.selectButton.performClick(nil)
         check(!list.marking.isOn && view.showsCard, "a click on Done ends it")
 
-        // While a search hides a marked row, its mark goes; the actions act only on rows shown.
         press(1, .command, "s"); press(0, [.shift, .command], "a")
         type("birch")
         check(list.marking.marked == rows.tiles.map(\.entry.id) && rows.tiles.count == 1, "a search lets go of the marks it hides")
         type("")
         check(list.marking.marked.count == 1, "and clearing it does not bring them back")
 
-        // ⌥⌘A with a maintainer's asker: nothing for a set, the form for the chosen row once marking is off.
         history.previewAsker = asker
-        check(list.marking.isOn && press(0, [.option, .command], "a") && !history.isAsking, "with rows marked, ⌥⌘A asks nothing")
+        check(list.marking.isOn && press(0, [.option, .command], "a") && asked == nil, "with rows marked, ⌥⌘A asks nothing")
         list.endMarking()
-        check(press(0, [.option, .command], "a") && history.isAsking, "with marking off, it asks about the chosen row, as ever")
+        check(press(0, [.option, .command], "a") && asked != nil, "with marking off, it asks about the chosen row, as ever")
         history.close()
         history.previewAsker = nil
     }
 
-    /// 🚨 The window's delete: the first ⌘⌫ asks in the panel's heading and deletes nothing; a second
-    /// deletes exactly the rows it asked about, only if they are still marked, shown and in the history.
     private static func windowDeletionSafety() {
         let (store, board) = store(["Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir", "Gum"], seeded: true)
         defer { store.stop(); board.releaseGlobally() }
@@ -394,7 +369,6 @@ import AppKit
         check(ids() == total.subtracting(doomed.map(\.id)), "a second ⌘⌫ deletes exactly the marked rows")
         check(!list.marking.isOn && rows.selected?.entry === next && view.showsCard, "marking ends, and the row that moved into the first one's place is chosen")
 
-        // A search between the presses: a marked row it hides is never deleted.
         let before = ids()
         mark([0, 1])
         let shownMark = rows.tiles[0].entry, hiddenMark = rows.tiles[1].entry
@@ -408,7 +382,6 @@ import AppKit
         check(ids() == before.subtracting([shownMark.id]) && store.entries.contains { $0 === hiddenMark }, "and the next deletes it alone, never the hidden one")
         type("")
 
-        // A tab between the presses.
         let afterSearch = ids()
         mark([0])
         press(51, .command)
@@ -418,7 +391,6 @@ import AppKit
         check(press(51, .command) && ids() == afterSearch && !history.isAskingToDeleteMarks, "and ⌘⌫ there deletes nothing (no marks), not the chosen picture")
         press(29, .command, "0")
 
-        // An entry leaving the history between the presses.
         mark([0, 1, 2])
         let asked = list.markedEntries
         press(51, .command)
@@ -429,7 +401,6 @@ import AppKit
         press(51, .command)
         check(!store.entries.contains { $0 === asked[0] } && !store.entries.contains { $0 === asked[2] }, "and the one after deletes the two still marked")
 
-        // Changing the marks between the presses, by click or key.
         mark([0, 1])
         press(51, .command)
         rows.tiles[2].onPick?()
@@ -438,14 +409,12 @@ import AppKit
         press(51, .command); press(125, .shift)
         check(!history.isAskingToDeleteMarks && ids() == kept, "so does ⇧↓")
 
-        // The panel's Delete button: twice, as the key.
         let toDelete = list.markedEntries.map(\.id)
         actions.button(.delete)?.performClick(nil)
         check(history.isAskingToDeleteMarks && ids() == kept, "Delete N… asks first")
         actions.button(.delete)?.performClick(nil)
         check(ids() == kept.subtracting(toDelete), "and its second click deletes them")
 
-        // A row's own waiting delete lets go once marking starts.
         press(1, .command, "s"); press(1, .command, "s")
         let armedRow = rows.selected!.entry
         press(51, .command)
@@ -458,8 +427,6 @@ import AppKit
         history.close()
     }
 
-    // MARK: The drawer
-
     private static func drawerChecks() {
         let (store, board) = store(["Alder", "Birch", "Cedar", "Dogwood"], seeded: true)
         defer { store.stop(); board.releaseGlobally() }
@@ -467,9 +434,10 @@ import AppKit
         let magnet = ClipboardMagnetController(panel: magnetPanel, commandClickEnabled: false)
         let drawerPanel = TestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let selectionPanel = KeyRecordingPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
-        let askPopover = ClipboardPreviewAskPopover(panel: TestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true))
+        var asked: ClipboardEntry?
         let drawer = ClipboardDrawerController(store: store, magnetController: magnet, panel: drawerPanel, defaults: nil,
-                                               askPopover: askPopover, selectionPanel: selectionPanel)
+                                               selectionPanel: selectionPanel)
+        drawer.onAsk = { item, _ in asked = item }
         defer { drawer.stop() }
         let (asker, vaultRoot) = makeAsker(board)
         defer { try? FileManager.default.removeItem(at: vaultRoot) }
@@ -482,12 +450,12 @@ import AppKit
             let event = key(code, modifiers, characters)
             if !drawer.handleDrawerKey(event) { cards.keyDown(with: event) }
         }
-        check(browser.selectButton.keyedTitle.plain == "Select S" && browser.selectButton.frame.minX > browser.tabs.frame.maxX
+        check(browser.selectButton.keyedTitle.plain == "Select S" && abs(browser.selectButton.frame.midY - browser.tabs.frame.midY) <= 0.5
               && abs(browser.selectButton.frame.maxX - (browser.bounds.width - 16)) < 1 && !browser.selectButton.refusesFirstResponder,
-              "Select sits at the right of the tabs, where Clear… was, as a Tab stop")
-        check(browser.tabs.fittingSize.width <= browser.tabs.frame.width, "every tab still fits whole beside Select")
-        check(browser.tabs.nextKeyView === browser.selectButton && browser.selectButton.nextKeyView === drawer.header.settingsButton,
-              "Tab goes tabs, Select, gear")
+              "at the default drawer width and text size Select sits at the right, level with the tabs, as a Tab stop")
+        check(browser.tabs.fittingSize.width <= browser.tabs.frame.width && browser.tabs.frame.maxX <= browser.bounds.width - 16, "every tab still fits whole above Select")
+        check(browser.tabs.nextKeyView === browser.selectButton && browser.selectButton.nextKeyView === browser.list.pinsButton && browser.list.pinsButton.nextKeyView === drawer.header.settingsButton,
+              "Tab goes tabs, Select, Pins only, gear")
         let chosen = cards.selected!
         check(!chosen.subviews.compactMap { $0 as? NSButton }.allSatisfy(\.isHidden), "the chosen card shows its × and eye")
         press(1, [], "s")
@@ -504,7 +472,8 @@ import AppKit
         check(list.marking.marked == [chosen.entry.id] && store.stagedEntryID == nil, "Return marks the chosen card instead of picking it up")
         check(popover.isVisible && actions.headingText == "1 selected" && !selectionPanel.tookKeyboard && drawerPanel.firstResponder === cards,
               "the panel shows beside the drawer, never taking the keyboard")
-        check(actions.shownButtons.map(\.title) == ["Copy as text ⌘C", "Open in Preview ⌘O", "Delete 1… ⌫ or ⌘⌫", "Select all A"],
+        check(actions.shownButtons.map(\.title) == ["Copy as text", "Open in Preview", "Delete 1…", "Select all"]
+              && actions.shownButtons.map(\.key) == ["⌘C", "⌘O", "⌫ or ⌘⌫", "A"],
               "the drawer's actions are those its keymap has keys for: \(actions.shownButtons.map(\.title))")
         check(actions.listedTitles == "• \(chosen.entry.title)" && cards.tiles[1].toolTip == cards.tiles[1].entry.title,
               "it names what is marked, and pointing at a card names it whole")
@@ -521,25 +490,21 @@ import AppKit
         press(48)
         check(!drawer.sendToPopover.isVisible, "Tab (Send to) does nothing for a set")
         drawer.previewAsker = asker
-        check(drawer.handleDrawerKey(key(0, [.option, .command], "a")) && !askPopover.isVisible, "nor does ⌥⌘A, a maintainer copy's included")
+        check(drawer.handleDrawerKey(key(0, [.option, .command], "a")) && asked == nil, "nor does ⌥⌘A, a maintainer copy's included")
         drawer.previewAsker = nil
 
-        // Quick Look's drawer magnet takes that room; the panel returns once it closes.
         press(49)
         check(magnet.drawerAnchor != nil && !popover.isVisible, "Space still previews, and the panel gives way to Quick Look")
         press(49)
         for _ in 0..<20 where magnet.drawerAnchor != nil { runLoop() }
         check(magnet.drawerAnchor == nil && popover.isVisible, "and comes back when Quick Look closes")
 
-        // Copy as text: one copy, marking ends, the drawer stays.
         let marked = list.markedEntries
         actions.button(.pickUp)?.performClick(nil)
         check(store.entries[0].plainText == ClipboardBulkActions.text(marked) && !list.marking.isOn && !popover.isVisible && drawer.isVisible,
               "Copy as text puts their text on the clipboard as one copy, ends marking and keeps the drawer open")
         store.cancelStaging()
 
-        // Open in Preview: each marked card, in the order shown, from the panel's button as from ⌘O, its
-        // failures said once, together.
         var opened: [UUID] = [], said: [String] = [], failing = false
         drawer.openInPreview = { entry, done in
             opened.append(entry.id)
@@ -558,7 +523,6 @@ import AppKit
               "⌘O does the same, its failures said once: \(said)")
         press(1, [], "s")
 
-        // The Images grid: circles over the pictures, ⇧→ across it, A for every one.
         let images = ClipboardBrowserTab.images.rawValue
         browser.tabs.selectedSegment = images
         browser.tabs.sendAction(browser.tabs.action!, to: browser.tabs.target)
@@ -571,13 +535,11 @@ import AppKit
         press(0, [], "a")
         check(list.marking.marked.count == cards.tiles.count, "A marks every image")
 
-        // In the search, S and A are typing.
         list.focusSearch(selectingAll: false)
         check(!drawer.handleDrawerKey(key(1, [], "s")) && !drawer.handleDrawerKey(key(0, [], "a")) && list.marking.marked.count == cards.tiles.count,
               "with the keyboard in the search, S and A pass on to it as letters")
         drawerPanel.makeFirstResponder(cards)
 
-        // Esc's rungs: marking, then the search, then the drawer.
         browser.search.stringValue = "x"
         press(53)
         check(!list.marking.isOn && drawer.isVisible && browser.search.stringValue == "x", "Esc ends marking first")
@@ -592,8 +554,6 @@ import AppKit
         drawer.hide(animated: false)
     }
 
-    /// The drawer's selection panel goes with the last mark, by Return or by A, marking staying on; Esc
-    /// lets go of a held item (Quick Look's) before it ends marking, and the panel comes back as Quick Look goes.
     private static func drawerRungs() {
         let (store, board) = store(["Alder", "Birch", "Cedar"])
         defer { store.stop(); board.releaseGlobally() }
@@ -621,7 +581,6 @@ import AppKit
         press(0, [], "a")
         check(list.marking.isOn && list.marking.marked.isEmpty && !popover.isVisible, "A again lets go of them all: it closes")
 
-        // Esc's rungs with Quick Look holding an item: the item first, the marks kept.
         press(36); press(125, .shift)
         let marks = list.marking.marked
         press(49)
@@ -635,8 +594,6 @@ import AppKit
         drawer.hide(animated: false)
     }
 
-    /// 🚨 The drawer's delete asks in its alert, with the count, and removes only cards still marked,
-    /// still shown and still in the history once the alert is answered.
     private static func drawerDeletionSafety() {
         let (store, board) = store(["Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir"])
         defer { store.stop(); board.releaseGlobally() }
@@ -671,7 +628,6 @@ import AppKit
         check(ids() == total.subtracting(doomed.map(\.id)) && !list.marking.isOn && cards.selected?.entry === after,
               "Delete Permanently deletes exactly them, ends marking, and chooses the card in the first one's place")
 
-        // While the alert waits, one marked card leaves the history and a search hides another.
         press(1, [], "s"); press(0, [], "a")
         let marked = list.markedEntries
         meanwhile = {
@@ -686,8 +642,6 @@ import AppKit
               "only the card still marked and shown is deleted; the two the search hid stay (\(store.entries.map(\.title)))")
         drawer.hide(animated: false)
     }
-
-    // MARK: The circles and their slide
 
     private static func tileChecks() {
         check(ClipboardTile.markSlide(onScreen: true, reduceMotion: false) == 0.2 && ClipboardTile.markSlide(onScreen: true, reduceMotion: true) == nil
@@ -708,16 +662,20 @@ import AppKit
         _ = browser.list.answer(.selecting, on: nil)
         check(!row.showsCircle && row.markReveal == 0, "and goes at once")
         ClipboardTile.reduceMotion = { false }
+        check(ClipboardTile.defaultAnimation(forKey: "markReveal") is CABasicAnimation && (row.animation(forKey: "markReveal") as? CABasicAnimation) != nil,
+              "the drawn offset is a property AppKit's animator slides")
+        MarkSlideRecorder.record = true
         _ = browser.list.answer(.selecting, on: nil)
-        check(row.showsCircle && row.markReveal < 1 && (row.animation(forKey: "markReveal") as? CABasicAnimation) != nil,
-              "on screen it slides, through the drawn offset's animation (\(row.markReveal) at the start)")
-        for _ in 0..<12 where row.markReveal < 1 { runLoop() }
-        check(row.markReveal == 1, "and arrives (\(row.markReveal))")
+        MarkSlideRecorder.record = false
+        let slides = MarkSlideRecorder.slides
+        check(row.showsCircle && slides.count == browser.canvas.tiles.count
+              && slides.allSatisfy { $0.duration == 0.2 && $0.timing == CAMediaTimingFunction(name: .easeInEaseOut) },
+              "on screen each card asks the animator for a 0.2 s eased slide (\(slides.map(\.duration)))")
+        check(browser.canvas.tiles.allSatisfy { $0.markReveal == 1 }, "and the slide arrives fully revealed (\(row.markReveal))")
         check(browser.canvas.tiles.map(\.frame) == frames, "no card moves: the slide is drawn, not laid out")
         ClipboardTile.reduceMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-        check(row.circleFrame == NSRect(x: 11, y: 35, width: 18, height: 18), "a row's circle sits in its gutter, centred on it")
+        check(row.circleFrame.minX == 11 && row.circleFrame.size == NSSize(width: 18, height: 18) && abs(row.circleFrame.midY - row.bounds.midY) <= 0.5, "a row's circle sits in its gutter, centred on it")
 
-        // Painted: an unmarked ring on the card's ground; marked, the accent with a white check.
         func pixel(_ tile: ClipboardTile, at point: NSPoint) -> NSColor? {
             let rep = tile.bitmapImageRepForCachingDisplay(in: tile.bounds)!
             tile.cacheDisplay(in: tile.bounds, to: rep)
@@ -728,7 +686,6 @@ import AppKit
             guard let a, let b = b.usingColorSpace(.sRGB) else { return .infinity }
             return max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent), abs(a.blueComponent - b.blueComponent))
         }
-        // A bitmap's color space shifts a color a little; each pixel must be far nearer its own color than the other.
         func close(_ a: NSColor?, _ b: NSColor, not other: NSColor) -> Bool { distance(a, b) < 0.15 && distance(a, b) < distance(a, other) / 2 }
         let center = NSPoint(x: row.circleFrame.midX - 4, y: row.circleFrame.midY - 4)
         var accent = NSColor.controlAccentColor, ground = NSColor.controlBackgroundColor
@@ -743,7 +700,25 @@ import AppKit
     }
 }
 
-/// A fixture window that reports itself key and on screen without ever being ordered there.
+private enum MarkSlideRecorder {
+    static var record = false {
+        didSet { if record { _ = installed; slides = [] } }
+    }
+    private(set) static var slides: [(duration: TimeInterval, timing: CAMediaTimingFunction?)] = []
+    private static let installed: Void = {
+        typealias Animator = @convention(c) (AnyObject, Selector) -> AnyObject
+        let selector = #selector(NSView.animator)
+        let appKit = unsafeBitCast(class_getMethodImplementation(NSView.self, selector), to: Animator.self)
+        let recordOrAnimate: @convention(block) (AnyObject) -> AnyObject = { tile in
+            guard record else { return appKit(tile, selector) }
+            slides.append((NSAnimationContext.current.duration, NSAnimationContext.current.timingFunction))
+            return tile
+        }
+        precondition(class_addMethod(ClipboardTile.self, selector, imp_implementationWithBlock(recordOrAnimate), "@@:"),
+                     "ClipboardTile has its own animator(); record its slide another way")
+    }()
+}
+
 private class TestPanel: NSPanel {
     private var fixtureVisible = false
     override var isVisible: Bool { fixtureVisible }
@@ -756,7 +731,6 @@ private class TestPanel: NSPanel {
     override func resignKey() {}
 }
 
-/// The drawer's selection panel: records whether anything gave it the keyboard.
 private final class KeyRecordingPanel: TestPanel {
     private(set) var tookKeyboard = false
     override var isKeyWindow: Bool { false }

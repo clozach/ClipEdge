@@ -6,65 +6,39 @@ enum ClipboardTunerScrub {
     case ended(CGFloat)
 }
 
-/// One value with its label above: drag the handle to scrub, applied as it moves; click
-/// or Tab into the number and its text is selected; Return keeps it, Esc puts it back and
-/// leaves; ↑/↓ nudge (⇧ for ten steps). Disabled, while its setting is unused, it is dimmed
-/// and takes no drag, typing or undo. Submitted values keep an in-memory history, reached
-/// by ⌘Z and ⇧⌘Z and by two magnets above the field's trailing end that show on hover or
-/// focus while there is a step to take. The tuner itself is only its label and field: its
-/// magnets and hover region live in a ClipboardTunerMagnetLayer laid over its group, so they
-/// take no room. While one tuner of its group has the keyboard, only that tuner shows
-/// magnets, since ⌘Z reaches it alone.
 final class ClipboardTuner: NSControl, NSTextFieldDelegate {
-    /// Compacted 2026-10-24 (Al: no tuner "made from 50% wasted pixels"): the field and its handle
-    /// are 22 points, the web bloom tuner's new size; the label sits 2 points above.
     static let fieldHeight: CGFloat = 22
     static let handleWidth: CGFloat = 22
-    /// The label sits this close above the field.
     static let labelGap: CGFloat = 2
-    /// The magnets' distance above the field.
     static let magnetGap: CGFloat = 9
-    /// The label ends this far short of the magnets' slots.
     static let labelClearance: CGFloat = 8
-    /// Between the two magnets, along the field's top edge.
     static let magnetSpacing: CGFloat = 4
-    /// Arrow presses this close together are one undo step.
     static let arrowCoalescing: TimeInterval = 1
 
     let spec: ClipboardTunerSpec
     private(set) var history: ClipboardTunerHistory
-    /// The history's value, or while the handle is held, the value the drag has reached.
     var value: Double { scrubbing?.live ?? history.current }
-    /// Its handle is being dragged: values arrive live, and the last arrives again when it is let go.
     var isScrubbing: Bool { scrubbing != nil }
-    /// Every value the tuner applies: each drag move, a submit, undo, redo and a reset. The owner persists it.
     var onChange: ((Double) -> Void)?
-    /// The tuners that share ⌘Z, itself included: those whose magnets share its layer.
     var group: [ClipboardTuner] { (undoMagnet.superview as? ClipboardTunerMagnetLayer)?.tuners ?? [self] }
     let titleLabel: NSTextField
     let field = ClipboardSurfaceView(frame: .zero)
     let handle: ClipboardTunerHandle
-    /// The hairline between the handle and the number.
     let divider = ClipboardSurfaceView(frame: .zero)
     let entry = ClipboardTunerEntry(frame: .zero)
     let undoMagnet: ClipboardTunerMagnet
     let redoMagnet: ClipboardTunerMagnet
-    /// Label, field and both magnet slots, as one place for the pointer; in the magnets' layer.
     private(set) lazy var hoverRegion = ClipboardTunerHoverRegion(owner: self)
     var undoButton: NSButton { undoMagnet.button }
     var redoButton: NSButton { redoMagnet.button }
-    /// What Tab reaches: the number.
     var keyView: NSView { entry }
     var magnetsRevealed: Bool { !undoMagnet.isHidden || !redoMagnet.isHidden }
     private let clock: () -> TimeInterval
-    /// How to drag the handle and how to type the number; a dimmed tuner offers neither.
     private let dragHelp: String
     private let typeHelp = "Click or Tab in to type a number; ↑ and ↓ nudge it, ⇧ for ten at a time. Return keeps it."
     private var lastArrowPress: TimeInterval?
-    /// While the handle is held: the value the drag began from and the one it shows now.
     private var scrubbing: (start: Double, live: Double)?
     private var isHovered = false
-    /// The window's key changes: a moment the keyboard may have arrived or left.
     private var keyObservers: [NSObjectProtocol] = []
 
     init(spec: ClipboardTunerSpec, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -74,13 +48,13 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         titleLabel = NSTextField(wrappingLabelWithString: spec.label)
         handle = ClipboardTunerHandle(symbol: spec.symbol, glyph: spec.glyph)
         let name = spec.label.lowercased()
-        undoMagnet = ClipboardTunerMagnet(title: "↺ ⌘Z", help: "Undo the last change to \(name), Command–Z")
-        redoMagnet = ClipboardTunerMagnet(title: "↻ ⇧⌘Z", help: "Redo the change to \(name) you undid, Shift–Command–Z")
+        undoMagnet = ClipboardTunerMagnet(glyph: "↺", key: ClipboardKeyLabel(shown: "⌘Z", spoken: "Command–Z"), help: "Undo the last change to \(name), Command–Z")
+        redoMagnet = ClipboardTunerMagnet(glyph: "↻", key: ClipboardKeyLabel(shown: "⇧⌘Z", spoken: "Shift–Command–Z"), help: "Redo the change to \(name) you undid, Shift–Command–Z")
         dragHelp = "Drag left or right to change \(name) (\(spec.text(spec.minimum))–\(spec.text(spec.maximum)))"
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = .systemFont(ofSize: 12)
-        titleLabel.textColor = .secondaryLabelColor
+        titleLabel.font = .systemFont(ofSize: ClipboardDesign.Text.label)
+        titleLabel.textColor = .labelColor
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         field.translatesAutoresizingMaskIntoConstraints = false
         paintField()
@@ -111,12 +85,10 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         addSubview(titleLabel)
         addSubview(field)
         [handle, divider, entry].forEach(field.addSubview)
-        // The magnets' slots: both widths and the space between, at the field's trailing end.
         let slots = undoMagnet.width + Self.magnetSpacing + redoMagnet.width
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: topAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            // The label wraps short of the magnets' slots, so its words never run under them.
             titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(slots + Self.labelClearance)),
             field.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: Self.labelGap),
             field.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -142,12 +114,17 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(spec:)") }
+
+    func attach(_ info: ClipboardInfoButton) {
+        addSubview(info)
+        let words = ceil((spec.label as NSString).size(withAttributes: [.font: titleLabel.font!]).width)
+        NSLayoutConstraint.activate([info.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor, constant: words + ClipboardDesign.Gap.caption),
+                                     info.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor)])
+    }
     deinit { keyObservers.forEach(NotificationCenter.default.removeObserver) }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
 
-    /// Dimmed and still while its setting is unused: no drag, no typing, no magnets, no ⌘Z,
-    /// and no help offering them; the owner's tooltip on the tuner says why it is dimmed.
     override var isEnabled: Bool {
         didSet {
             guard isEnabled != oldValue else { return }
@@ -161,18 +138,13 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         }
     }
 
-    /// The field's border takes the accent while the number has the keyboard.
     private func paintField() {
         field.surface = ClipboardSurface(fill: .init(color: .controlBackgroundColor), rim: hasKeyboardFocus ? .controlAccentColor : .separatorColor,
                                          radius: 6, clips: true)
     }
 
-    // MARK: Values
-
-    /// A value chosen through the control's owner (Reset): one undo step, like any other.
     func submit(_ value: Double) { record(spec.clamped(value)) }
 
-    /// The saved value, shown with nothing to undo: at first showing, or when the setting changed elsewhere.
     func load(_ value: Double) {
         let value = spec.clamped(value)
         guard scrubbing == nil, value != self.value else { return }
@@ -188,8 +160,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         settled()
     }
 
-    /// The ↺ magnet and ⌘Z alike: a typed draft undoes its typing first (performKeyEquivalent
-    /// leaves the chord to the window for that); otherwise the last value comes back.
     @objc func undo() {
         if hasKeyboardFocus, entry.typing.canUndo { entry.typing.undo(); return }
         guard scrubbing == nil, history.undo() else { return }
@@ -214,7 +184,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         refreshMagnets()
     }
 
-    /// The number as shown. Showing a value ends any typed draft, so ⌘Z after it undoes values, not old typing.
     private func show(_ value: Double) {
         entry.stringValue = spec.text(value)
         entry.setAccessibilityValue(spec.text(value))
@@ -225,7 +194,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         if let typed = spec.parsed(entry.stringValue) { record(typed) } else { render() }
     }
 
-    /// Keeps a typed number without leaving the field, as a browser's blur does when its window loses focus.
     func submitDraft() {
         guard let editor = entry.currentEditor() else { return }
         submitTyped()
@@ -235,19 +203,15 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
     private func nudge(_ presses: Int, large: Bool) {
         let now = clock()
         let coalesces = lastArrowPress.map { now - $0 < Self.arrowCoalescing } ?? false
-        // From the kept value: showing the result drops any typed draft.
         let next = spec.nudged(value, by: presses, large: large)
         let steps = history.past.count
         if coalesces { history.amend(next) } else { history.submit(next) }
-        // The next press amends this step only while there is one: a press that changes
-        // nothing opens none, and one that returns the value to where the step began closes it.
         let stepOpen = coalesces ? history.past.count == steps : history.past.count > steps
         lastArrowPress = stepOpen ? now : nil
         settled()
         entry.currentEditor()?.selectAll(nil)
     }
 
-    /// Each move applies at once; the history takes the drag as one step when the handle is let go.
     private func scrub(_ scrub: ClipboardTunerScrub) {
         switch scrub {
         case .began:
@@ -268,8 +232,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         }
     }
 
-    // MARK: Typing
-
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
@@ -277,7 +239,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
             textView.selectAll(nil)
             return true
         case #selector(NSResponder.cancelOperation(_:)):
-            // Esc puts the number back and leaves the field in one press; the next Esc closes Settings.
             render()
             window?.makeFirstResponder(nil)
             return true
@@ -291,9 +252,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
 
     func controlTextDidEndEditing(_ notification: Notification) { submitTyped() }
 
-    /// ⌘Z and ⇧⌘Z while the number has the keyboard. A typed draft undoes and redoes its
-    /// typing first, as a browser's field does, through the window's editing chords;
-    /// otherwise they step through the values.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let command = ClipboardFieldEditing.command(for: event)
         guard hasKeyboardFocus, command == .undo || command == .redo,
@@ -302,9 +260,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         return true
     }
 
-    /// The number has the keyboard: its window's first responder is the number or the field
-    /// editor editing it. Read from the window each time, never remembered, so the border,
-    /// the magnets and ⌘Z agree with AppKit however the keyboard arrived.
     var hasKeyboardFocus: Bool {
         guard let responder = window?.firstResponder else { return false }
         if responder === entry { return true }
@@ -312,11 +267,6 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         return (responder as? NSView)?.isDescendant(of: self) == true
     }
 
-    // MARK: Magnets
-
-    /// The keyboard may have arrived or left: every tuner of the group reads who has it and
-    /// redraws from that, since a hovered neighbour's magnets give way while this one has the
-    /// keyboard, and come back after.
     private func keyboardMoved() {
         for tuner in group {
             tuner.paintField()
@@ -334,19 +284,14 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         } ?? []
     }
 
-    /// Another tuner of the group has the keyboard, so ⌘Z is that tuner's.
     private var keyboardElsewhere: Bool { group.contains { $0 !== self && $0.hasKeyboardFocus } }
 
-    /// The keyboard in the number, or the pointer in its hover region (label, field or the
-    /// magnets' slots) while no other tuner has the keyboard, shows each magnet that has a step
-    /// to take; neither moves anything.
     private func refreshMagnets() {
         let revealed = isEnabled && (hasKeyboardFocus || (isHovered && !keyboardElsewhere))
         undoMagnet.isHidden = !(revealed && history.canUndo)
         redoMagnet.isHidden = !(revealed && history.canRedo)
     }
 
-    /// A ⌘Z or ⇧⌘Z nothing else in Settings took: the hovered tuner's, as its magnet promises.
     func performHoveredChord(_ event: NSEvent) -> Bool {
         let command = ClipboardFieldEditing.command(for: event)
         guard isEnabled, isHovered, !keyboardElsewhere, command == .undo ? history.canUndo : (command == .redo && history.canRedo) else { return false }
@@ -354,26 +299,18 @@ final class ClipboardTuner: NSControl, NSTextFieldDelegate {
         return true
     }
 
-    /// From the hover region, which the magnets' layer places.
     override func mouseEntered(with event: NSEvent) { isHovered = true; refreshMagnets() }
     override func mouseExited(with event: NSEvent) { isHovered = false; refreshMagnets() }
 
-    /// A press on the field around the number puts the keyboard in the number, selected, and
-    /// leaves a number being typed alone; a press on the label passes on, which leaves the field.
     override func mouseDown(with event: NSEvent) {
         guard field.bounds.contains(field.convert(event.locationInWindow, from: nil)) else { return super.mouseDown(with: event) }
         if entry.currentEditor() == nil { window?.makeFirstResponder(entry) }
     }
 
-    /// A press on this part of Settings keeps the keyboard in the number: the field holding
-    /// it (handle and number) and the magnets that act on it. A press anywhere else leaves it.
     func keepsKeyboard(forPressOn view: NSView) -> Bool {
         [field, undoMagnet, redoMagnet].contains { view.isDescendant(of: $0) }
     }
 
-    /// AppKit sends no mouseExited when the window closes under the pointer; Settings ends the hover
-    /// itself. AppKit still counts the pointer inside the areas it was in, and would send no
-    /// mouseEntered on its next visit to them, so each part starts a fresh area, outside.
     func endHover() {
         isHovered = false
         hoverRegion.updateTrackingAreas()

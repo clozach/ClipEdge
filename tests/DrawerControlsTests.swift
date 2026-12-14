@@ -40,8 +40,6 @@ import AppKit
         check(!motion.isAnimating && motion.fraction == 0, "full close also finishes after 300 ms")
     }
 
-    /// Al, 2026-10-16: a released drag on the tab carries its speed into the slide, which still
-    /// stops softly and never overshoots; a drag holds the drawer where the pointer puts it.
     private static func testReleaseMotion() {
         var now: TimeInterval = 0
         let motion = ClipboardDrawerMotion(clock: { now })
@@ -70,7 +68,6 @@ import AppKit
         check(!motion.isAnimating && motion.fraction == 0, "and ends closed")
     }
 
-    /// The tab slides the drawer and lets it go open or closed; its free edge sets its width.
     private static func testSlideAndWidth() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -86,7 +83,6 @@ import AppKit
         let glass = panel.contentView as! ClipboardGlassView, tab = glass.tabControl
         let width = drawer.dockLayout!.bodyFrame.width
         func settle(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
-        // A slow drag past halfway opens; one short of it closes again.
         tab.onInteractionBegan?(.zero)
         tab.onSlide?(width * 0.38)
         check(abs(drawer.openingFraction - 0.38) < 0.01 && drawer.isAnimating && !glass.bodyContent.isHidden && !drawer.isVisible,
@@ -100,7 +96,6 @@ import AppKit
         check(drawer.isVisible, "let go past halfway, it opens, as a click on the tab opens it")
         settle(0.4)
         check(drawer.openingFraction == 1 && !drawer.isAnimating, "and finishes opening")
-        // From open: a flick toward the wall closes from anywhere; a flick away opens from anywhere.
         tab.onInteractionBegan?(.zero)
         tab.onSlide?(-width * 0.15)
         check(abs(drawer.openingFraction - 0.85) < 0.01, "toward the wall the open drawer follows the pointer")
@@ -112,21 +107,25 @@ import AppKit
         tab.onSlideEnded?(900)
         settle(0.4)
         check(drawer.isVisible && drawer.openingFraction == 1, "a flick away from the wall opens it, even barely started")
-        // The free edge sets the width, within what the content needs and most of the screen.
         let grip = glass.edgeGrips.left
         check(!grip.isHidden && glass.edgeGrips.right.isHidden, "a drawer at the right edge widens from its left edge")
         grip.onBegan?()
         grip.onDrag?(60)
         check(drawer.dockLayout!.bodyFrame.width == width + 60 && glass.bodyContent.frame.width == width + 60, "dragging the edge 60 points out widens the drawer by 60")
         grip.onDrag?(-2_000)
-        check(drawer.dockLayout!.bodyFrame.width == ClipboardTabGeometry.contentMinimumWidth, "never narrower than its content needs")
+        check(drawer.dockLayout!.bodyFrame.width == floor(ClipboardTabGeometry.contentMinimumWidth * ClipboardSizes.standard.textScale),
+              "never narrower than its content needs at the default text size (\(drawer.dockLayout!.bodyFrame.width))")
         settle(0.05)
         let browser = drawer.browser
-        check(browser.tabs.fittingSize.width <= browser.tabs.frame.width && browser.tabs.frame.maxX <= browser.bounds.width - 16
-              && browser.selectButton.frame.minY > browser.search.frame.maxY && !browser.selectButton.frame.intersects(browser.list.countLine.count.frame)
-              && browser.list.countLine.note.frame.maxX <= browser.list.countLine.count.frame.minX
-              && browser.list.countLine.note.frame.height >= ceil(browser.list.countLine.note.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: browser.list.countLine.note.frame.width, height: 1_000)).height),
-              "at its narrowest the tabs keep their whole names and keys, Select moves under the search beside the count, and the note wraps whole")
+        let note = browser.list.countLine.note
+        check(browser.tabs.fittingSize.width <= browser.tabs.frame.width && browser.tabs.frame.maxX + 8 <= browser.selectButton.frame.minX
+              && abs(browser.selectButton.frame.midY - browser.tabs.frame.midY) <= 0.5 && browser.selectButton.frame.maxX <= browser.bounds.width - 16
+              && note.frame.maxX <= browser.list.countLine.count.frame.minX
+              && note.frame.height >= ceil(note.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: note.frame.width, height: 1_000)).height) && note.frame.height <= 18,
+              "at its narrowest the tabs keep their whole names with Select beside them, and the Quick Look note fits one line beside the count (\(browser.list.countLine.noteText))")
+        let textRoom = (browser.search.cell as! NSSearchFieldCell).searchTextRect(forBounds: browser.search.bounds).width
+        check((browser.search.placeholderAttributedString?.size().width ?? .infinity) <= textRoom,
+              "a narrow drawer still shows its whole search hint and keyboard shortcut")
         grip.onDrag?(20_000)
         let widest = drawer.dockLayout!.bodyFrame.width
         check(widest > width + 60 && widest <= screen.visibleFrame.width * ClipboardTabGeometry.widestShare, "never wider than most of the screen (\(widest))")
@@ -191,8 +190,6 @@ import AppKit
         check(drawer.handleDrawerKey(escape) && !drawer.isVisible, "Escape from header controls also closes")
     }
 
-    /// Al, 2026-10-11: with Settings open, a drawer hovered open stayed open after the pointer left,
-    /// with the tab shown or hidden. Settings now holds the drawer only when opened from the drawer.
     private static func testSettingsAndHover() {
         for availability in [ClipboardDrawerAvailability.visibleTab, .hiddenTab] {
             let board = NSPasteboard.withUniqueName()
@@ -217,7 +214,6 @@ import AppKit
                 pointer = NSPoint(x: drawer.screenFrame!.midX, y: drawer.screenFrame!.midY); edge.samplePointer()
                 pointer = tabPoint; edge.samplePointer()
             }
-            /// Twenty points outside the drawer, where the grace is 0.45 s; reports whether it is still open part-way.
             func leave() -> Bool {
                 guard let body = drawer.bodyFrame else { return false }
                 pointer = [NSPoint(x: body.midX, y: body.minY - 20), NSPoint(x: body.minX - 20, y: body.minY + 20),
@@ -241,7 +237,6 @@ import AppKit
             check(leave() && !drawer.isVisible, "\(name): Settings opened from the app menu leaves a hovered drawer to close")
 
             let gear = drawer.header.settingsButton, tabControl = (panel.contentView as! ClipboardGlassView).tabControl
-            // "," from the cards, as the keyboard delivers it.
             let comma = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
                                          context: nil, characters: ",", charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43)!
             let openers: [(String, () -> Void)] = [("gear", { _ = gear.sendAction(gear.action, to: gear.target) }),
@@ -286,8 +281,6 @@ import AppKit
         }
     }
 
-    /// Settings had the keyboard when hover opened the drawer over it: when the drawer closes,
-    /// Settings gets the keyboard back, so the next arrow or ⌘Z reaches its field, not the hidden drawer.
     private static func testKeyboardReturn() {
         for availability in [ClipboardDrawerAvailability.visibleTab, .hiddenTab] {
             let board = NSPasteboard.withUniqueName()
@@ -346,8 +339,6 @@ import AppKit
         let glass = panel.contentView as! ClipboardGlassView
         check(glass.tabControl.isHidden, "hidden tab is absent from expanded drawer too")
         drawer.applyAvailability(.disabled)
-        // This process is never the active app, so its drawer holds the keyboard with ClipEdge in the background:
-        // the drawer lets go of it a moment later, and with no tab to show its panel leaves then (`letGoOfKeyboard`).
         check(!drawer.isVisible, "disabling closes the drawer at once")
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         check(!drawer.isVisible && !panel.isVisible, "disabling closes the drawer")

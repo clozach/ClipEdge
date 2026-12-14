@@ -1,16 +1,16 @@
 import AppKit
 
-/// One shared state drives both publish controls. Only deliberate review approval can upload.
 @MainActor
 final class PublishController {
     struct Environment {
         var fingerprint: String?
-        /// The sink receives helper progress for prepare and publish, on the main actor.
+        var productName: String = "ClipEdge"
         var execute: ([String], @escaping PublishProgressSink) async throws -> Data
         var setupFailure: String? = nil
         var review: @MainActor (PublishCandidate, NSWindow?) async -> Bool = PublishReview.confirm
         var reportFailure: @MainActor (PublishFailure) -> Void = PublishReview.failure
         var now: () -> Date = Date.init
+        var reinstallGrace: TimeInterval = 180
     }
 
     static let shared = PublishController(environment: .live())
@@ -30,7 +30,6 @@ final class PublishController {
             notifyObservers()
         }
     }
-    /// Exists only while preparing or publishing; telemetry never changes `state`.
     private(set) var progress: PublishProgressTrack?
     private var progressGeneration = 0
     private var progressTimer: Timer?
@@ -80,7 +79,6 @@ final class PublishController {
             }
     }
 
-    /// Reopening either surface checks at most once a minute. No check runs in public builds.
     func refresh() {
         guard environment.fingerprint != nil, !state.isBusy,
               lastCheck.map({ environment.now().timeIntervalSince($0) >= 60 }) ?? true else { return }
@@ -107,7 +105,6 @@ final class PublishController {
         Task { await act(presenting: window) }
     }
 
-    /// Public for the fixture tests; ordinary UI enters through performAction.
     func act(presenting window: NSWindow? = nil) async {
         switch state {
         case .different(let difference): await prepareAndReview(difference, presenting: window)
@@ -119,7 +116,24 @@ final class PublishController {
         case .rebuildRequired(let message):
             environment.reportFailure(.message(message))
             _ = await check()
+        case .rebuildable(let message): await rebuild(message)
         default: break
+        }
+    }
+
+    private func rebuild(_ message: String) async {
+        state = .rebuilding
+        do {
+            guard case .reinstalling = try await command(["rebuild"]) else {
+                throw PublishFailure.message("The rebuild did not finish. Try again.")
+            }
+            try? await Task.sleep(nanoseconds: UInt64(environment.reinstallGrace * 1_000_000_000))
+            guard state == .rebuilding else { return }
+            state = .rebuildable(message)
+            _ = await check()
+        } catch {
+            state = .rebuildable(message)
+            environment.reportFailure(error as? PublishFailure ?? .message(error.localizedDescription))
         }
     }
 
@@ -140,7 +154,9 @@ final class PublishController {
 
     private func reviewAndPublish(_ candidate: PublishCandidate, _ difference: PublishDifference, presenting window: NSWindow?) async {
         state = .reviewing(candidate, difference)
-        guard await environment.review(candidate, window) else { state = .ready(candidate, difference); return }
+        var reviewed = candidate
+        reviewed.productName = environment.productName
+        guard await environment.review(reviewed, window) else { state = .ready(candidate, difference); return }
         state = .publishing(candidate, difference)
         do {
             let published = try await command(["publish", "--candidate", candidate.id,
@@ -148,7 +164,6 @@ final class PublishController {
             guard case .published(let fingerprint) = published, fingerprint == environment.fingerprint else {
                 throw PublishFailure.message("Publication could not be verified. Check the latest release before trying again.")
             }
-            // A successful upload alone never hides the button. Fetch a fresh comparison.
             state = .verifying(candidate, difference)
             guard case .status(let verified) = try await command(["status"]) else {
                 throw PublishFailure.message("The latest release could not be checked after publishing.")
@@ -169,9 +184,7 @@ final class PublishController {
             lastCheck = environment.now()
             if case .different(let freshDifference) = comparison {
                 await reviewAndPublish(candidate, freshDifference, presenting: window)
-            } else if case .rebuildRequired = comparison {
-                // The editable source can move on after preparation; retry still
-                // publishes the reviewed candidate that matches the running app.
+            } else if comparison.needsRebuild {
                 await reviewAndPublish(candidate, difference, presenting: window)
             } else {
                 retainCandidateUnlessCurrent(comparison, candidate: candidate, difference: difference)
@@ -191,7 +204,7 @@ final class PublishController {
     private func retainCandidateUnlessCurrent(_ comparison: PublishState, candidate: PublishCandidate, difference: PublishDifference) {
         switch comparison {
         case .current: state = comparison
-        case .unknown(let message), .rebuildRequired(let message): state = .publishFailed(message, candidate, difference)
+        case .unknown(let message), .rebuildRequired(let message), .rebuildable(let message): state = .publishFailed(message, candidate, difference)
         default: state = .publishFailed("The latest release still differs from this copy.", candidate, difference)
         }
     }
@@ -211,17 +224,13 @@ final class PublishController {
         guard let fingerprint = environment.fingerprint else {
             throw PublishFailure.message("Publishing is available only in the maintainer's local build.")
         }
-        // A late event from an earlier command carries an old generation and is ignored.
         let generation = progressGeneration
         let data = try await environment.execute(arguments + ["--running-fingerprint", fingerprint]) { [weak self] event in
             self?.receiveProgress(event, generation: generation)
         }
-        return try PublishReply.decode(data, runningFingerprint: fingerprint)
+        return try PublishReply.decode(data, runningFingerprint: fingerprint, productName: environment.productName)
     }
 
-    // MARK: Progress
-
-    /// Public for the fixture tests; the ten-a-second timer calls it in the app.
     func tickProgress() {
         guard var track = progress else { return }
         track.advance(to: environment.now())
@@ -265,7 +274,6 @@ final class PublishController {
         progressTimer = timer
     }
 
-    /// Small movements are batched so observers redraw at most every 0.2%.
     private func notifyProgressIfChanged() {
         guard let progress else { return }
         if let notifiedProgress, notifiedProgress.label == progress.label,

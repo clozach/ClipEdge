@@ -1,43 +1,54 @@
 import AppKit
 
-/// Both configurable commands use the same recorder, reset and error presentation.
-final class ClipboardShortcutSettingsView: NSStackView {
+// Spec: design-system.md § Settings; checks: tests/DrawerSettingsTests.swift, tests/RevealTests.swift.
+final class ClipboardShortcutSettingsView: NSView {
     let recorder = ClipboardShortcutRecorder(frame: .zero)
-    let resetButton = NSButton(title: "Use Default", target: nil, action: nil)
-    private let message = NSTextField(wrappingLabelWithString: "Click the shortcut to record a new combination.")
+    let resetButton = ClipboardButton("", image: ClipboardIcons.symbol("arrow.counterclockwise", pointSize: 12))
+    let label: NSTextField
+    let name: String
     var onChange: ((ClipboardShortcut) -> Void)?
     private let defaultShortcut: ClipboardShortcut
+    private(set) var isError = false
+    static let recorderWidth: CGFloat = 124
 
-    init(title: String, actionName: String, defaultShortcut: ClipboardShortcut) {
+    init(name: String, symbol: String, actionName: String, defaultShortcut: ClipboardShortcut) {
+        self.name = name
         self.defaultShortcut = defaultShortcut
+        label = ClipboardSettingsRow.label(name)
         super.init(frame: .zero)
-        orientation = .vertical
-        alignment = .leading
-        spacing = 6
-        let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 14, weight: .semibold)
+        translatesAutoresizingMaskIntoConstraints = false
         recorder.actionName = actionName
         recorder.onRecord = { [weak self] in self?.onChange?($0) }
-        recorder.onValidationError = { [weak self] in self?.showMessage($0.isEmpty ? "Click the shortcut to record a new combination." : $0) }
+        recorder.onValidationError = { [weak self] in self?.showMessage($0.isEmpty ? nil : $0, error: true) }
         resetButton.target = self
         resetButton.action = #selector(restoreDefault)
-        resetButton.setAccessibilityLabel("Restore \(actionName) shortcut to \(defaultShortcut.accessibilityDescription)")
-        let row = NSStackView(views: [recorder, resetButton])
-        row.orientation = .horizontal
-        row.distribution = .fillEqually
-        message.font = .systemFont(ofSize: 12)
-        message.textColor = .secondaryLabelColor
-        setViews([heading, row, message], in: .leading)
-        row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
-        message.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+        resetButton.spokenLabel = "Restore \(actionName) shortcut to \(defaultShortcut.accessibilityDescription)"
+        resetButton.toolTip = "Default: \(defaultShortcut.displayString)"
+        recorder.translatesAutoresizingMaskIntoConstraints = false
+        recorder.widthAnchor.constraint(equalToConstant: Self.recorderWidth).isActive = true
+        let row = ClipboardSettingsRow.control(label, icon: ClipboardSettingsRow.icon(symbol), controls: [recorder, resetButton])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                     row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor)])
         recorder.nextKeyView = resetButton
     }
 
-    required init?(coder: NSCoder) { fatalError("Use init(title:actionName:defaultShortcut:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(name:symbol:actionName:defaultShortcut:)") }
 
-    func showMessage(_ text: String, error: Bool = false) {
-        message.stringValue = text
-        message.textColor = error ? .systemRed : .secondaryLabelColor
+    var shortcut: ClipboardShortcut {
+        get { recorder.shortcut }
+        set {
+            recorder.shortcut = newValue
+            resetButton.isEnabled = newValue != defaultShortcut
+        }
+    }
+
+    func showMessage(_ text: String?, error: Bool = false, detail: String? = nil) {
+        isError = text != nil && error
+        label.stringValue = text ?? name
+        label.textColor = text == nil ? .labelColor : error ? .systemRed : .secondaryLabelColor
+        label.toolTip = detail
     }
 
     @objc private func restoreDefault() { onChange?(defaultShortcut) }

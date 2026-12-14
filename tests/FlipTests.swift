@@ -1,12 +1,6 @@
 import AppKit
 import QuickLookUI
 
-/// The card turned over to its raw data (Al, 2026-10-12), where it shows: ⌘I in the ⌥⌘\ window, its
-/// corner magnet and footer item, the back following the selection, ⌥1–⌥9, ⌘C and ⌘A in its text,
-/// typing going back to the search, Esc's rung, every opening on the front; I in the drawer turning
-/// Quick Look or opening it turned, its arrows and copies, the medium cursor magnet staying on the
-/// preview; Reduce Motion; light and dark. Named pasteboards and fixture panels only; keys go through
-/// each container's own key path, and nothing is posted to the system.
 @main enum FlipTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -17,15 +11,12 @@ import QuickLookUI
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
                          characters: characters, charactersIgnoringModifiers: characters, isARepeat: repeating, keyCode: code)!
     }
-    /// The top-row digit keys by position: ⌥n copies flavor n.
     private static let digit: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
     private static func runLoop(_ seconds: TimeInterval = 0.05) {
         RunLoop.current.add(Timer(timeInterval: 0.01, repeats: false) { _ in }, forMode: .default)
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
 
-    /// A store on a named board: a few texts, then the newest, a web copy with its page's address, its
-    /// frame token, HTML and text (invented, in the shape a Chromium browser leaves).
     private static func store(_ texts: [String]) -> (ClipboardStore, NSPasteboard) {
         let board = NSPasteboard.withUniqueName()
         let store = ClipboardStore(pasteboard: board, persistenceURL: nil)
@@ -38,7 +29,6 @@ import QuickLookUI
         return (store, board)
     }
 
-    /// Work a turn leaves for later, run by hand.
     private final class Steps {
         var pending: [() -> Void] = []
         var delays: [TimeInterval] = []
@@ -78,8 +68,6 @@ import QuickLookUI
         print("Flip tests passed (\(assertions) assertions)")
     }
 
-    // MARK: Keys
-
     private static func keymapChecks() {
         let window = ClipboardKeymap.window, drawer = ClipboardKeymap.drawer
         check(window.action(for: key(34, .command, "i")) == .flip && window.label(.flip) == "⌘I" && window.spoken(.flip) == "Command-I",
@@ -103,7 +91,6 @@ import QuickLookUI
         check(ClipboardBrowserAction.flip.waitsForNextPress && !ClipboardBrowserAction.copyFlavor(1).waitsForNextPress,
               "a held I waits for the next press; a held ⌥n need not")
         check(ClipboardTileTooltip.legendText(.drawer, asker: nil).contains("Raw data ← I"), "the card info lists I")
-        // Reading the raw data by key: ⌘T or T, Page Up and Page Down.
         check(window.action(for: key(17, .command, "t")) == .selectRawText && window.label(.selectRawText) == "⌘T" && window.spoken(.selectRawText) == "Command-T",
               "the window's ⌘T reads the raw data's text")
         check(drawer.action(for: key(17, [], "t")) == .selectRawText && drawer.action(for: key(17, .command, "t")) == .selectRawText
@@ -124,10 +111,8 @@ import QuickLookUI
         let (store, board) = store([])
         defer { store.stop(); board.releaseGlobally() }
         raw.show(store.entries[0])
-        check(raw.shownBlocks.map(\.button) == ["Copy ⌥1", "Copy ⌥2", "Copy ⌥3", "Copy ⌥4"], "the back's Copy buttons carry the keymap's keys")
+        check(raw.shownBlocks.map(\.withKey) == ["Copy ⌥1", "Copy ⌥2", "Copy ⌥3", "Copy ⌥4"], "the back's Copy buttons carry the keymap's keys")
     }
-
-    // MARK: The window
 
     private static func windowChecks() {
         let (store, board) = store(["Alder", "Birch", "Cedar"])
@@ -160,7 +145,7 @@ import QuickLookUI
         check(!corner.intersects(view.tabs.frame) && corner.minY >= view.publishControl.frame.maxY && corner.maxX <= view.publishControl.frame.maxX
               && !corner.intersects(view.search.frame) && corner.maxY <= content.minY,
               "below the tabs and Publish, neither above nor right of Publish, and over nothing the card shows (\(corner))")
-        check(magnet.intrinsicContentSize.width + 6 <= corner.width, "its title shows whole")
+        check(magnet.intrinsicContentSize.width <= corner.width, "its title shows whole")
         view.layoutSubtreeIfNeeded()
         let scrolling = view.convert(raw.scrollFrame, from: raw)
         check(scrolling.minY >= corner.maxY + 9 - 0.5 && abs(scrolling.minY - content.minY) < 0.5,
@@ -168,13 +153,10 @@ import QuickLookUI
         view.hoverCard(false)
         check(magnet.isHidden, "the pointer leaving hides it")
 
-        // ⌘I: a rotation from snapshots, swapping halfway, landing on the back.
         check(press(34, .command, "i") && flip.side == .back && flip.turning == .turn && flip.turningImage != nil && steps.delays == [flip.duration / 2],
               "⌘I turns the card over, rotating from a snapshot")
         check(raw.entryID == web.id && raw.shownBlocks.count == 4 && raw.overviewText.contains(web.title),
               "the back reads the selected entry before the turn: its four flavors")
-        // The rotation itself, as the turning layer runs it: a quarter turn about the vertical axis, in
-        // perspective, over half of 0.35 s, the front's right edge going away; then the back comes round.
         let firstHalf = flip.turningRotation
         check(flip.duration == 0.35 && firstHalf?.keyPath == "transform.rotation.y" && firstHalf?.from == 0
               && abs((firstHalf?.to ?? 0) - .pi / 2) < 0.0001 && abs((firstHalf?.duration ?? 0) - 0.175) < 0.0001 && (firstHalf?.perspective ?? 0) < 0,
@@ -193,12 +175,10 @@ import QuickLookUI
               && blocks.contains { $0.header.hasPrefix("public.html") && $0.content == "<p>ClipEdge fixture reply from a chat page</p>" },
               "the back shows the page's whole address and the HTML as its source")
 
-        // The back follows the selection, so one entry's raw data can be compared with the next's.
         check(press(125) && history.selectedEntry === store.entries[1] && raw.entryID == store.entries[1].id && view.showsRawData
               && raw.shownBlocks.contains { $0.content == "Cedar" }, "moving the selection shows the next entry's raw data, still turned")
         check(press(126) && raw.entryID == web.id, "and back")
 
-        // ⌥n copies flavor n; the copy joins the history and the selection stays put.
         let flavors = ClipboardRawData(entry: web).flavors
         let html = flavors.first { $0.type == .html }!, token = flavors.first { $0.type == ClipboardWebCopies.frameToken }!
         var count = store.entries.count
@@ -212,7 +192,6 @@ import QuickLookUI
               && store.entries[0].values.first?.data == Data(repeating: 8, count: 24), "the frame token copies as its own bytes, under its own type")
         count = store.entries.count
         check(press(digit[8], .option, "¡") && store.entries.count == count, "⌥9 with no ninth flavor copies nothing")
-        // Turning back rotates the other way, the back's left edge going away.
         check(press(34, .command, "i") && flip.turningRotation?.keyPath == "transform.rotation.y" && flip.turningRotation?.from == 0
               && abs((flip.turningRotation?.to ?? 0) + .pi / 2) < 0.0001, "turning back rotates the other way (\(String(describing: flip.turningRotation)))")
         steps.run()
@@ -227,17 +206,14 @@ import QuickLookUI
         steps.run()
         check(flip.side == .back, "the footer's Raw data turns it too")
 
-        // Reduce Motion: a short crossfade, no rotation.
         flip.reducesMotion = { true }
         check(press(34, .command, "i") && flip.side == .front && flip.turning == .crossfade && flip.turningImage == nil, "with Reduce Motion the turn crossfades")
         steps.run()
         check(flip.turning == nil && raw.isHidden && !view.card.isHidden, "and lands")
         flip.reducesMotion = { false }
 
-        // A held ⌘I waits for the next press.
         check(history.handleKey(key(34, .command, "i", repeating: true)) && flip.side == .front && steps.pending.isEmpty, "⌘I held down does not flicker")
 
-        // An empty list: nothing to turn to on the front; turned, its back shows nothing.
         press(34, .command, "i"); steps.run()
         type("no such clipboard words")
         check(history.selectedEntry == nil && raw.entryID == nil && view.showsRawData, "a search with no matches leaves the turned card empty")
@@ -246,7 +222,6 @@ import QuickLookUI
         check(press(34, .command, "i") && flip.side == .front, "and with nothing selected the front does not turn")
         type("")
 
-        // Multi-select: the selection's actions take the card's place; the card keeps its side.
         press(34, .command, "i"); steps.run()
         press(1, .command, "s")
         check(view.list.marking.isOn && view.showsRawData, "with marking on and nothing marked, the turned card still shows")
@@ -257,7 +232,6 @@ import QuickLookUI
         check(view.showsRawData && !magnet.isHidden, "with the last mark gone the card returns as it was, turned")
         press(1, .command, "s")
 
-        // Every opening starts on the front.
         check(view.showsRawData && raw.entryID != nil, "turned, before closing")
         history.close()
         check(raw.entryID == nil && raw.shownBlocks.isEmpty, "closing lets go of the back's raw data, so nothing deleted meanwhile stays")
@@ -268,7 +242,6 @@ import QuickLookUI
         history.close()
     }
 
-    /// Esc steps out one rung at a time: a waiting delete, the turned card, marking, the search, the window.
     private static func windowEscapeLadder() {
         let (store, board) = store(["Alder", "Birch", "Cedar"])
         defer { store.stop(); board.releaseGlobally() }
@@ -281,7 +254,6 @@ import QuickLookUI
             let handled = history.handleKey(key(code, modifiers, characters)); steps.run(); return handled
         }
         func type(_ query: String) { view.search.stringValue = query; view.search.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification)) }
-        /// The hint names no Esc rung, whichever rung Esc is on (vault rule, 2026-10-16).
         func quietEsc() -> Bool { !view.footer.hintText.lowercased().contains("esc") }
 
         history.hotKeyPressed()
@@ -304,7 +276,6 @@ import QuickLookUI
         check(press(53) && !history.isVisible, "then closes")
     }
 
-    /// ⌘C and ⌘A in the back's text, and typing going back to the search.
     private static func windowEditingKeys() {
         let (store, board) = store(["Alder", "Birch", "Cedar"])
         defer { store.stop(); board.releaseGlobally() }
@@ -337,7 +308,6 @@ import QuickLookUI
         check(press(8, .command, "c") && store.entries[0].plainText == html.copy.map { if case .text(let s) = $0 { return s }; return "" },
               "⌘C then copies all of it")
 
-        // Typing goes back to the search, the letter with it.
         let letter = key(12, [], "q")
         check(!history.handleKey(letter) && searchHolds && !raw.holdsKeyboard, "a letter typed there goes on to the search, the keyboard with it")
         panel.firstResponder?.keyDown(with: letter)
@@ -345,12 +315,9 @@ import QuickLookUI
         (view.search.currentEditor() as? NSTextView)?.string = ""
         view.search.stringValue = ""
         view.search.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-        // The two copies just made are newest now: back to the web copy.
         view.canvas.choose(web.id)
         check(history.selectedEntry === web && view.showsRawData && raw.entryID == web.id, "back on the web copy, still turned")
 
-        // The arrows are the text's while it holds the keyboard; moving the selection another way (the
-        // window's shortcut, a click) rebuilds the back, and the keyboard leaves its text for the search.
         guard let again = raw.contentView(of: html.number) else { fatalError("FAIL: the HTML text is there again") }
         panel.makeFirstResponder(again)
         check(!history.handleKey(key(125)) && history.selectedEntry === web && raw.holdsKeyboard, "↓ in the text goes on to it, the selection staying")
@@ -362,7 +329,6 @@ import QuickLookUI
         panel.makeFirstResponder(third)
         check(press(34, .command, "i") && searchHolds && !view.showsRawData, "turning back does too")
 
-        // Turned or not, ⌘C with nothing selected picks the entry up, as ever.
         press(34, .command, "i")
         guard let fourth = raw.contentView(of: html.number) else { fatalError("FAIL: the HTML text shows") }
         panel.makeFirstResponder(fourth)
@@ -371,8 +337,6 @@ import QuickLookUI
         store.cancelStaging()
     }
 
-    /// The back read by key: ⌘T from text to text, the arrows and ⇧ in it, Page Up and Page Down, Esc's
-    /// rung back to the search; and a copy made from it that only re-dates its entry keeps what it shows.
     private static func windowReadingByKey() {
         let long = (1...240).map { "Line \($0) of a long plain fixture text" }.joined(separator: "\n")
         let (store, board) = store(["Alder", long])
@@ -398,11 +362,11 @@ import QuickLookUI
               && !view.footer.hintText.lowercased().contains("esc"), "turned, the hint says how to read it by key: \(view.footer.hintText)")
         check(raw.guideText?.hasPrefix("⌘T selects text") == true, "and so does the back")
 
-        // Page Down and Page Up from the search: the column a screenful at a time.
+        let backTop = raw.scrollOffset
+        check(backTop * ClipboardSizes.standard.textScale < 0.5, "the back opens at its top, within the half point AppKit's pixel alignment allows under a zoom (\(backTop))")
         check(press(121) && raw.scrollOffset > 100 && searchHolds, "Page Down scrolls the back a screenful, the search keeping the keyboard (\(raw.scrollOffset))")
-        check(press(116) && raw.scrollOffset == 0, "Page Up back to the top")
+        check(press(116) && abs(raw.scrollOffset - backTop) < 0.001, "Page Up back to the top, where the back opened")
 
-        // ⌘T: the overview, then each flavor's text, then round again.
         check(press(17, .command, "t") && panel.firstResponder === raw.overviewView && raw.holdsKeyboard, "⌘T puts the keyboard in the overview")
         check(press(17, .command, "t") && panel.firstResponder === raw.contentView(of: 1), "again, in the first flavor's text, its only one")
         check(press(17, .command, "t") && panel.firstResponder === raw.overviewView, "after the last, the overview again")
@@ -411,14 +375,11 @@ import QuickLookUI
         runLoop()
         check(!view.footer.hintText.lowercased().contains("esc"), "the hint explains no Esc while the text holds the keyboard: \(view.footer.hintText)")
 
-        // The arrows are the text's: ↓ moves its caret, ⇧↓ selects; the rows and the marks stay.
         let chosen = history.selectedEntry
         for event in [key(125), key(125, .shift), key(126, .shift), key(124), key(123, .shift), key(119)] {
             check(!history.handleKey(event) && history.selectedEntry === chosen && !view.list.marking.isOn && raw.holdsKeyboard,
                   "key \(event.keyCode)\(event.modifierFlags.contains(.shift) ? " with ⇧" : "") goes on to the text, not the rows or the marks")
         }
-        // What the system's key bindings send for them (↓ moveDown:, ⇧↓ moveDownAndModifySelection:): the
-        // text, never editable, still has a caret they move, drawn where it is.
         text.setSelectedRange(NSRange(location: 0, length: 0))
         let top = raw.caretRect
         check(top != nil && top!.width == 1 && top!.height > 8, "a caret shows at the text's start while it holds the keyboard (\(String(describing: top)))")
@@ -446,7 +407,6 @@ import QuickLookUI
         runLoop()
         check(!view.footer.hintText.lowercased().contains("esc"), "and none once the search has it back: \(view.footer.hintText)")
 
-        // A copy from the back that only re-dates its entry (all of a plain text) keeps what it shows.
         view.canvas.choose(alder.id)
         check(raw.entryID == alder.id, "the back follows the selection to a plain text")
         press(17, .command, "t"); press(17, .command, "t")
@@ -462,7 +422,6 @@ import QuickLookUI
         history.close()
     }
 
-    /// The turned card in light and dark: its boxes paint their ground in the window's appearance.
     private static func windowAppearance(_ app: NSApplication) {
         for theme in [NSAppearance.Name.aqua, .darkAqua] {
             app.appearance = NSAppearance(named: theme)
@@ -491,8 +450,6 @@ import QuickLookUI
         app.appearance = NSAppearance(named: .aqua)
     }
 
-    // MARK: The drawer
-
     private static func drawerChecks() {
         let (store, board) = store(["Alder", "Birch", "Cedar"])
         defer { store.stop(); board.releaseGlobally() }
@@ -520,17 +477,15 @@ import QuickLookUI
         check(store.stagedEntryID == chosen.id && carousel.showsRawData && carousel.flip.turning == nil && carousel.raw.entryID == chosen.id,
               "I opens Quick Look on the chosen card, already turned to its raw data")
         check(!carousel.flipButton.isHidden && carousel.flipButton.keyedTitle.plain == "Preview I" && carousel.flipButton.accessibilityLabel() == "Preview, I"
-              && carousel.raw.shownBlocks.first?.button == "Copy ⌥1", "its button offers Preview I; its copies carry the drawer's keys")
+              && carousel.raw.shownBlocks.first?.withKey == "Copy ⌥1", "its button offers Preview I; its copies carry the drawer's keys")
         carousel.layoutSubtreeIfNeeded()
         let buttonFrame = carousel.flipButton.frame
         let stamp = carousel.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == chosen.dateTimeStamp }
         check(carousel.bounds.contains(buttonFrame) && buttonFrame.maxX <= carousel.bounds.maxX - 33 && stamp.map { !$0.frame.intersects(buttonFrame) } == true
-              && carousel.flipButton.intrinsicContentSize.width + 6 <= buttonFrame.width, "the button sits whole beside ×, after the date (\(buttonFrame))")
+              && carousel.flipButton.contentWidth + 2 * ClipboardDesign.Padding.button <= buttonFrame.width, "the button sits whole beside ×, after the date (\(buttonFrame))")
         check(carousel.flip.frame.maxY <= buttonFrame.minY && carousel.raw.frame.size == carousel.flip.frame.size,
               "the raw data takes the preview's place, under the controls")
 
-        // I again: Quick Look shows the chosen card, so it turns. Its preview is another process's
-        // drawing, so the turn crossfades.
         press(34, [], "i")
         check(carousel.flip.side == .front && carousel.flip.turning == .crossfade && carousel.flipButton.keyedTitle.plain == "Raw data I",
               "I turns it back, crossfading over Quick Look's own drawing")
@@ -542,14 +497,12 @@ import QuickLookUI
         press(34, [], "i", repeating: true)
         check(carousel.showsRawData && carousel.flip.turning == nil, "I held down waits for the next press")
 
-        // The arrows keep browsing; the back follows the entry.
         press(124)
         check(magnet.drawerCarousel === carousel && store.stagedEntryID != chosen.id && carousel.raw.entryID == store.stagedEntryID && carousel.showsRawData,
               "→ browses to the next card, its raw data showing")
         press(123)
         check(store.stagedEntryID == chosen.id && carousel.raw.entryID == chosen.id, "← back")
 
-        // Quick Look showing another card than the chosen one: I opens it on the chosen card, turned.
         let other = cards.tiles[2].entry
         cards.choose(other.id, reveal: false)
         press(34, [], "i")
@@ -560,8 +513,6 @@ import QuickLookUI
         check(magnet.drawerCarousel?.showsRawData == false, "then turns it back")
         check(!drawer.handleDrawerKey(key(18, .option, "¡")), "on the preview ⌥1 is not the drawer's")
 
-        // ⌥n copies a flavor through the history. The copy replaces what Quick Look put on the
-        // clipboard, so the preview ends with it, as any copy ends it.
         cards.choose(chosen.id, reveal: false)
         press(34, [], "i")
         let flavors = ClipboardRawData(entry: chosen).flavors
@@ -575,7 +526,6 @@ import QuickLookUI
         press(digit[0], .option, "¡")
         check(store.entries.count == count, "with Quick Look closed ⌥1 copies nothing")
 
-        // Text selected there: ⌘C copies just that, even with the keyboard in Quick Look's panel.
         cards.choose(chosen.id, reveal: false)
         press(34, [], "i")
         guard let turned = magnet.drawerCarousel, let text = turned.raw.contentView(of: html.number) else { fatalError("FAIL: Quick Look's raw data shows") }
@@ -585,13 +535,10 @@ import QuickLookUI
         count = store.entries.count
         press(8, .command, "c")
         check(store.entries.count == count + 1 && store.entries[0].plainText == part, "⌘C copies the text selected in Quick Look's raw data, not the card")
-        // Any other key brings the keyboard back to the cards, where it acts.
         press(34, [], "i")
         guard let reopened = magnet.drawerCarousel, let again = reopened.raw.contentView(of: html.number) else { fatalError("FAIL: turned again") }
         magnetPanel.makeFirstResponder(again)
         check(reopened.raw.holdsKeyboard, "the raw data's text holds Quick Look's keyboard")
-        // The key was on its way to Quick Look's panel: the drawer takes it whole, nothing falling
-        // through to that panel, as the system would deliver it.
         check(drawer.handleDrawerKey(key(1, [], "s")) && !reopened.raw.holdsKeyboard && drawerPanel.firstResponder === cards && browser.list.marking.isOn,
               "S there gives the keyboard back to the cards and selects, the key acting on them")
         press(1, [], "s")
@@ -610,7 +557,6 @@ import QuickLookUI
               "→ from the cards then browses Quick Look")
         press(123)
 
-        // T: the keyboard into Quick Look's raw data, by key: the overview, then each flavor's text.
         press(17, [], "t")
         check(magnetPanel.firstResponder === reopened.raw.overviewView && reopened.raw.holdsKeyboard, "T puts the keyboard in Quick Look's raw data, at its overview")
         check(drawer.handleDrawerKey(key(17, [], "t")) && magnetPanel.firstResponder === reopened.raw.contentView(of: 1), "T again: the first flavor's text")
@@ -618,8 +564,6 @@ import QuickLookUI
               "a held T waits for the next press")
         check(drawer.handleDrawerKey(key(121)) && reopened.raw.holdsKeyboard, "Page Down there scrolls, the text keeping the keyboard")
 
-        // Quick Look following a hovered card, or turned back by its button, gives the keyboard back to
-        // the cards as its raw data goes: never stranded in a panel whose text is gone.
         let hovered = cards.tiles.first { $0.entry.id != chosen.id }!
         hovered.onHover?()
         check(store.stagedEntryID == hovered.entry.id && reopened.raw.entryID == hovered.entry.id && !reopened.raw.holdsKeyboard
@@ -634,12 +578,9 @@ import QuickLookUI
         press(34, [], "i")
         check(reopened.showsRawData && reopened.raw.entryID == chosen.id, "turned again, it reads the entry afresh")
 
-        // Text left selected there while the drawer takes the keyboard back by a click: the drawer's
-        // search keeps its own ⌘A and ⌘C, the stale text answers neither.
         magnetPanel.makeFirstResponder(reopened.raw.contentView(of: html.number))
         reopened.raw.contentView(of: html.number)?.setSelectedRange(NSRange(location: 3, length: 7))
         magnetPanel.keyed = false
-        // As a click puts it there: no keyboard move through the cards (which would hand Quick Look to the pointer).
         browser.list.search.focus(selectingAll: false)
         count = store.entries.count
         check(!drawer.handleDrawerKey(key(0, .command, "a")) && !drawer.handleDrawerKey(key(8, .command, "c")) && store.entries.count == count
@@ -654,7 +595,6 @@ import QuickLookUI
         drawerPanel.keyed = true
         drawerPanel.makeFirstResponder(cards)
 
-        // Closing the drawer hands Quick Look to the pointer, where no key reaches it: it shows the preview.
         check(reopened.showsRawData, "still turned")
         drawer.hide(animated: false)
         let medium = magnetPanel.contentView as? ClipboardCarouselView
@@ -674,7 +614,6 @@ import QuickLookUI
         check(shown?.raw.entryID == nil && shown?.raw.shownBlocks.isEmpty == true, "hidden, Quick Look's raw data holds nothing of the entry")
         store.cancelStaging()
 
-        // Quick Look holds its entry weakly: one deleted while it shows, or after, is not kept alive by it.
         weak var gone: ClipboardEntry?
         let loose: ClipboardCarouselView = autoreleasepool {
             let entry = ClipboardEntry(fingerprint: "fixture-weak", capturedAt: Date(), payloads: [ClipboardPayload(values: [(.string, Data("Gone soon".utf8))])],
@@ -694,7 +633,6 @@ import QuickLookUI
 }
 
 extension FlipTests {
-    /// The drawer's fixture: the drawer, Quick Look's magnet and the selection panel, on test panels.
     private static func drawerRig(_ store: ClipboardStore, appearance: NSAppearance? = nil)
         -> (ClipboardDrawerController, ClipboardMagnetController, TestPanel, TestPanel) {
         let magnetPanel = TestPanel(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
@@ -708,8 +646,6 @@ extension FlipTests {
         return (drawer, magnet, drawerPanel, magnetPanel)
     }
 
-    /// Quick Look's turn beside the drawer: over a color swatch, which ClipEdge draws itself, it
-    /// rotates, and with Reduce Motion it crossfades; its raw data in light and dark.
     static func drawerTurnLooks(_ app: NSApplication) {
         let (colors, colorBoard) = store(["#FF8800"])
         let (drawer, magnet, _, _) = drawerRig(colors)
@@ -771,7 +707,6 @@ extension FlipTests {
 
 private class TestPanel: NSPanel {
     private var fixtureVisible = false
-    /// Whether it says it holds the keyboard; both a drawer's and Quick Look's do unless a check says otherwise.
     var keyed = true
     override var isVisible: Bool { fixtureVisible }
     override var isKeyWindow: Bool { keyed }

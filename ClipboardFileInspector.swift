@@ -2,7 +2,6 @@ import AppKit
 import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
-/// File access stays off the main thread. Derived previews and facts are not persisted.
 final class ClipboardFileInspector {
     struct FullImage {
         let preview: NSImage
@@ -28,7 +27,6 @@ final class ClipboardFileInspector {
         }
     }
 
-    // One unavailable file must not prevent another entry's preview from loading.
     private let queue = DispatchQueue(label: "ClipEdge.file-facts", qos: .utility, attributes: .concurrent)
     private let environment: Environment
 
@@ -48,7 +46,6 @@ final class ClipboardFileInspector {
             if urls.count == 1,
                UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
                let image = environment.fullImage(url) {
-                // Keep the full image and OCR pixels, rather than a 512-point Quick Look copy.
                 DispatchQueue.main.async { preview(.image(image)) }
                 return
             }
@@ -63,8 +60,6 @@ final class ClipboardFileInspector {
     }
 
     private static func loadImage(_ url: URL) -> FullImage? {
-        // Reading bytes here prevents an NSImage backed by a file URL from reopening
-        // that file later while the UI draws or prepares OCR. Retain all representations.
         guard let data = try? Data(contentsOf: url), let image = NSImage(data: data) else { return nil }
         let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         return FullImage(preview: image, pixels: pixels)

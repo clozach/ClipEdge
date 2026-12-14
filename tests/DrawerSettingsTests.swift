@@ -2,6 +2,7 @@ import AppKit
 
 @main enum DrawerSettingsTests {
     private static var count = 0
+    private static func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
         count += 1
         guard condition() else { fatalError("FAIL: \(message)") }
@@ -62,45 +63,47 @@ import AppKit
 
     private static func controls() {
         let settings = ClipboardRevealSettings(defaults: nil)
-        let controller = ClipboardRevealSettingsController(settings: settings)
+        let controller = ClipboardRevealSettingsController(settings: settings, screenFrame: { NSRect(x: 0, y: 0, width: 2_000, height: 4_000) })
         let content = controller.window!.contentView!
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+        let c = controller.controls
         let views = descendants(content)
-        func box(_ title: String) -> NSButton { views.compactMap { $0 as? NSButton }.first { $0.title == title }! }
-        func press(_ button: NSButton, state: NSControl.StateValue) {
-            button.state = state
-            _ = button.sendAction(button.action, to: button.target)
+        func press(_ choices: ClipboardPictographChoices, _ name: String) {
+            _ = choices.tiles.first { $0.name == name }!.accessibilityPerformPress()
         }
-        let hide = box("Hide drawer tab"), keep = box("Keep drawer enabled")
-        let popup = views.compactMap { $0 as? NSPopUpButton }.first!
-        let quickLook = views.compactMap { $0 as? ClipboardShortcutRecorder }.first { $0.actionName == "Quick Look" }!
-        let drawer = views.compactMap { $0 as? ClipboardShortcutRecorder }.first { $0.actionName == "Show / Hide Clipboard" }!
-        check(hide.state == .off && keep.isHiddenOrHasHiddenAncestor, "nested keep option stays hidden until requested")
-        press(hide, state: .on)
-        check(settings.drawerAvailability == .hiddenTab && keep.state == .on && !keep.isHiddenOrHasHiddenAncestor, "first hide keeps drawer enabled and reveals nested option")
-        check(popup.isEnabled && hide.nextKeyView === keep, "hidden tab retains hover mode and exposes keep to keyboard")
-        check(popup.item(withTitle: ClipboardRevealMode.click.title)?.isEnabled == false, "hidden tab cannot select a mode that needs a visible click target")
+        func arrow(_ code: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                             characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+        }
+        let (edge, opens) = (c.edge, c.opensOn)
+        let quickLook = c.quickLookShortcut.recorder, drawer = c.drawerShortcut.recorder
+        check(edge.tiles[0].isChosen && edge.tiles.filter(\.isChosen).count == 1 && opens.tiles.allSatisfy(\.isEnabled), "a fresh drawer shows its tab, every opening choice available")
+        press(edge, "No tab")
+        check(settings.drawerAvailability == .hiddenTab && edge.tiles[1].isChosen && !edge.tiles[0].isChosen, "No tab hides the tab and keeps the drawer")
+        check(opens.tiles[0].isEnabled && opens.tiles[1].isEnabled && !opens.tiles[2].isEnabled && opens.tiles[2].toolTip == ClipboardSettingsText.Why.clickNeedsTab,
+              "without a tab, Click is dimmed and says why")
         settings.mode = .click
-        check(settings.mode == .click && popup.titleOfSelectedItem == ClipboardRevealMode.click.title, "hidden tab preserves the saved click preference")
-        check(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "With the tab hidden, hover opens immediately; show the tab to use click." }, "hidden click fallback is explained")
+        check(settings.mode == .click && opens.tiles[2].isChosen && !opens.tiles[2].isEnabled && settings.behavior == .instant,
+              "no tab keeps a saved Click, shown chosen but dimmed, while touch opens the drawer")
         settings.mode = .delayed
-        let delay = views.compactMap { $0 as? ClipboardTuner }.first { $0.spec.label == "Hover delay" }!
-        let closeDelay = views.compactMap { $0 as? ClipboardTuner }.first { $0.spec.label == "Maximum close delay" }!
-        check(delay.isEnabled && closeDelay.isEnabled, "hidden edge hover retains both timing controls")
-        content.layoutSubtreeIfNeeded()
-        let hideFrame = hide.convert(hide.bounds, to: content)
-        let keepFrame = keep.convert(keep.bounds, to: content)
-        check(keepFrame.minX > hideFrame.minX && keepFrame.maxY < hideFrame.minY, "keep checkbox sits underneath and indented")
-        press(keep, state: .off)
-        check(settings.drawerAvailability == .disabled && hide.state == .on, "unchecking keep disables a hidden drawer")
-        check(!popup.isEnabled && !delay.isEnabled && !closeDelay.isEnabled, "disabled drawer disables its opening and closing controls")
-        check(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("Clipboard History and Quick Look remain") }, "disabled drawer explains surviving commands")
-        press(hide, state: .off)
-        check(settings.drawerAvailability == .visibleTab && popup.isEnabled && keep.isHiddenOrHasHiddenAncestor && popup.item(withTitle: ClipboardRevealMode.click.title)?.isEnabled == true, "showing tab restores drawer and click choice")
-        press(hide, state: .on)
-        press(keep, state: .off)
-        press(keep, state: .on)
-        check(settings.drawerAvailability == .hiddenTab, "nested option re-enables invisible-edge drawer")
+        check(c.delayTuner.isEnabled && c.dismissalTuner.isEnabled, "the hidden edge keeps both timing fields")
+        press(edge, "Off")
+        check(settings.drawerAvailability == .disabled && edge.tiles[2].isChosen, "Off turns the drawer off")
+        check(!opens.tiles.contains(where: \.isEnabled) && !c.delayTuner.isEnabled && !c.dismissalTuner.isEnabled && c.openingDuration.isEnabled,
+              "a drawer that is off dims how it opens and closes, not how it slides")
+        check(c.dismissalTuner.toolTip == "The drawer is off.", "and says so")
+        press(edge, "Tab")
+        check(settings.drawerAvailability == .visibleTab && opens.tiles.allSatisfy(\.isEnabled), "Tab brings the drawer and every opening choice back")
+        controller.window!.makeFirstResponder(edge)
+        edge.keyDown(with: arrow(124))
+        check(settings.drawerAvailability == .hiddenTab && edge.active == 1, "→ on the Edge pictures moves the choice to No tab")
+        edge.keyDown(with: arrow(124)); edge.keyDown(with: arrow(124))
+        check(settings.drawerAvailability == .disabled && edge.active == 2, "and on to Off, stopping at the last")
+        edge.keyDown(with: arrow(123)); edge.keyDown(with: arrow(123))
+        check(settings.drawerAvailability == .visibleTab, "← walks back to Tab")
+        settings.drawerAvailability = .disabled
+        controller.window!.makeFirstResponder(opens)
+        check(controller.window!.firstResponder !== opens, "with the drawer off, Opens on takes no keyboard")
+        settings.drawerAvailability = .visibleTab
 
         var active: ClipboardShortcut? = .defaultDrawer
         var registrations = 0
@@ -122,7 +125,8 @@ import AppKit
         rejection = -9878
         drawer.onRecord?(replacement)
         check(active == .defaultDrawer && settings.drawerShortcut == .defaultDrawer && drawer.shortcut == .defaultDrawer, "OS rejection preserves live lease, preference and displayed shortcut")
-        check(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("unavailable (-9878)") }, "OS conflict appears inline")
+        check(c.drawerShortcut.label.stringValue == "Taken by another app" && c.drawerShortcut.label.toolTip?.contains("(-9878)") == true,
+              "the OS conflict shows in the row's label, its code in the detail")
         rejection = noErr
         drawer.onRecord?(replacement)
         check(active == replacement && settings.drawerShortcut == replacement && drawer.shortcut == replacement, "accepted recorder replaces live lease and saved/displayed shortcut together")
@@ -132,8 +136,10 @@ import AppKit
         quickLook.onRecord?(replacement)
         check(!quickLookRegistration && settings.quickLookShortcut == .defaultQuickLook && registrations == priorRegistrations, "reverse collision rejected before Quick Look registrar")
         let reset = views.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel()?.hasPrefix("Restore Show / Hide Clipboard") == true }!
+        check(reset === c.drawerShortcut.resetButton && reset.isEnabled && c.drawerShortcut.resetButton.name.isEmpty && reset.toolTip == "Default: ⌃⌥⌘Space",
+              "the row's ↺ is a picture, offered while the shortcut differs from its default, which it names on hover")
         _ = reset.sendAction(reset.action, to: reset.target)
-        check(active == .defaultDrawer && settings.drawerShortcut == .defaultDrawer, "Use Default takes the same registration path")
+        check(active == .defaultDrawer && settings.drawerShortcut == .defaultDrawer && !reset.isEnabled, "↺ takes the same registration path, then dims")
         var recordingChanges: [Bool] = []
         controller.onRecordingChange = { recordingChanges.append($0) }
         _ = drawer.sendAction(drawer.action, to: drawer.target)
@@ -157,10 +163,17 @@ import AppKit
         escaped.onClose = { closings += 1 }
         escaped.cancelOperation(nil)
         check(closings == 2, "so does Esc, through cancelOperation")
+        let tipped = ClipboardRevealSettingsController(settings: ClipboardRevealSettings(defaults: nil))
+        tipped.onClose = { closings += 1 }
+        tipped.controls.infos.edge.open()
+        tipped.cancelOperation(nil)
+        check(closings == 2 && !tipped.controls.infos.edge.isOpen, "with a linktip open, Esc closes the linktip first")
+        tipped.cancelOperation(nil)
+        check(closings == 3, "and the next Esc closes Settings")
         for state in ClipboardDrawerAvailability.allCases {
             settings.drawerAvailability = state
             content.layoutSubtreeIfNeeded()
-            for control in [hide, drawer, quickLook, box("Show cursor magnets")] {
+            for control in [edge, drawer, quickLook, c.magnetSwitch] as [NSView] {
                 let frame = control.convert(control.bounds, to: content)
                 check(!control.hasAmbiguousLayout && frame.width > 0 && frame.height > 0 && content.bounds.contains(frame), "settings controls fit in every drawer mode")
             }

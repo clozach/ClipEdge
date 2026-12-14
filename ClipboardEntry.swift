@@ -1,18 +1,11 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// What a copy is, decided once by ClipboardSummary. Equatable is declared:
-/// cases that carry what was read about the copy lose the free conformance.
 enum ClipboardKind: Equatable {
     case text, image, file, link
-    /// Layers copied in Figma, which only Figma can paste back; a copy that
-    /// carries text reads and pastes elsewhere as that text.
     case figma(ClipboardFigmaCopy)
-    /// A copy with HTML and no plain text; this is the text it reads as.
     case html(ClipboardHTMLText)
-    /// An app's own format and nothing else readable; only that app can paste it.
     case appData(ClipboardAppData)
-    /// Known formats that read as nothing (HTML that strips to nothing).
     case other
     var iconName: String {
         switch self {
@@ -27,22 +20,27 @@ enum ClipboardKind: Equatable {
     }
 }
 
+enum ClipboardEntryPicture {
+    case thumbnail(NSImage)
+    case icon(NSImage)
+    var image: NSImage {
+        switch self {
+        case .thumbnail(let image), .icon(let image): return image
+        }
+    }
+    var isThumbnail: Bool { if case .thumbnail = self { return true }; return false }
+}
+
 struct ClipboardPayload {
     let values: [(type: NSPasteboard.PasteboardType, data: Data)]
 }
 
 enum ClipboardFlavors {
-    /// A flavor read as a picture: PDF, or any format of image, however an
-    /// app names it (Keynote's TIFF, a browser's WebP), when NSImage decodes it.
     static func isPicture(_ type: NSPasteboard.PasteboardType) -> Bool {
         type == .pdf || UTType(type.rawValue)?.conforms(to: .image) == true
     }
-    /// The page a Chromium browser copied from. Its query can carry tokens, so
-    /// only its host is ever shown.
     static let sourceURL = NSPasteboard.PasteboardType("org.chromium.source-url")
 
-    /// The text of a rich-text flavor, RTF else RTFD, for a copy without plain text.
-    /// A picture in it is an attachment character, which no one can read or want pasted.
     static func richText(in values: [(type: NSPasteboard.PasteboardType, data: Data)]) -> String? {
         let words: String?
         if let data = values.first(where: { $0.type == .rtf })?.data,
@@ -58,10 +56,45 @@ enum ClipboardFlavors {
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host, !host.isEmpty else { return nil }
         return site(host)
     }
-    /// A host as people say it: without "www.".
     static func site(_ host: String) -> String {
         let lower = host.lowercased()
         return lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
+    }
+}
+
+enum ClipboardPin: Equatable, Codable {
+    case regular
+    case urgent(Int)
+
+    var rank: Int? {
+        if case .urgent(let rank) = self { return rank }
+        return nil
+    }
+
+    init(from decoder: Decoder) throws {
+        if let rank = try? decoder.singleValueContainer().decode(Int.self), rank >= 0 {
+            self = .urgent(rank)
+        } else {
+            self = .regular
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode(rank ?? -1)
+    }
+
+    static func sorted(_ entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        entries.filter(\.isPinned).sorted { left, right in
+            switch (left.pin?.rank, right.pin?.rank) {
+            case let (a?, b?) where a != b: return a < b
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default:
+                let order = left.title.localizedStandardCompare(right.title)
+                return order == .orderedSame ? left.fingerprint < right.fingerprint : order == .orderedAscending
+            }
+        }
     }
 }
 
@@ -69,21 +102,20 @@ final class ClipboardEntry {
     let id = UUID()
     let fingerprint: String
     var capturedAt: Date
+    var pin: ClipboardPin?
+    var isPinned: Bool { pin != nil }
+    var isUrgent: Bool { pin?.rank != nil }
     let payloads: [ClipboardPayload]
     let title: String
     let detail: String
     var kind: ClipboardKind
-    /// A Finder item starts with a type icon; inspection supplies its real preview.
-    var thumbnail: NSImage?
-    /// The app's own format this copy carries, whatever else it reads as (a
-    /// picture, text); nil for a copy of known formats only. Read from the
-    /// formats alone, so it always agrees with them.
+    var picture: ClipboardEntryPicture?
+    var thumbnail: NSImage? { picture?.image }
     let appData: ClipboardAppData?
     var metadata = ClipboardMetadata()
     var searchIndex: ClipboardSearchState = .ready("")
     var searchGeneration: UInt64 = 0
     var recognizedText: String { if case .ready(let text) = searchIndex { return text }; return "" }
-    /// Every format's bytes: what the item takes on disk, against the storage budget.
     var byteCount: Int64 { payloads.reduce(0) { $0 + $1.values.reduce(0) { $0 + Int64($1.data.count) } } }
 
     init(fingerprint: String, capturedAt: Date, payloads: [ClipboardPayload], title: String,
@@ -94,7 +126,7 @@ final class ClipboardEntry {
         self.title = title
         self.detail = detail
         self.kind = kind
-        self.thumbnail = thumbnail
+        picture = thumbnail.map { kind == .file ? .icon($0) : .thumbnail($0) }
         appData = ClipboardAppData(types: payloads.flatMap(\.values).map(\.type.rawValue))
         metadata = .immediate(for: self)
     }
@@ -104,15 +136,19 @@ final class ClipboardEntry {
         values.filter { $0.type == .fileURL }.compactMap { String(data: $0.data, encoding: .utf8) }
             .compactMap(URL.init(string:)).filter(\.isFileURL)
     }
-    /// The copy's own text flavors: plain text, else rich text.
     var plainText: String? {
         let strings = values.filter { $0.type == .string }.compactMap { String(data: $0.data, encoding: .utf8) }
         if !strings.isEmpty { return strings.joined(separator: "\n") }
         return ClipboardFlavors.richText(in: values)
     }
-    /// The text a person reads in this item: its text flavors, the text of an
-    /// HTML-only copy, or the text Figma layers carry. Layers without text have
-    /// none to show; their link is a paste.
+    // Text payloads are immutable. Parsing them once keeps Colors responsive with a long history.
+    private lazy var parsedTextSwatch: NSColor? = readableText.flatMap(ClipboardColor.parse)
+    var swatchColor: NSColor? {
+        switch kind {
+        case .text, .html: return parsedTextSwatch
+        default: return nil
+        }
+    }
     var readableText: String? {
         switch kind {
         case .html(let html): return html.text
@@ -121,11 +157,7 @@ final class ClipboardEntry {
         }
     }
     var isImage: Bool { kind == .image }
-    /// The quiet line beside a title: facts and paths, or the summary's own detail.
     var edgeText: String { metadata.isEmpty ? detail : metadata.compact }
-    /// What a plain-text paste inserts: the entry's text, else its facts and paths.
-    /// Figma layers lend their text, else their link; an HTML-only copy its text, read
-    /// in full; app data with nothing else readable, its name and formats.
     var plainTextForPaste: String {
         switch kind {
         case .figma(let copy): return copy.carriedText ?? copy.link.absoluteString
@@ -133,20 +165,24 @@ final class ClipboardEntry {
             guard !html.isComplete, let data = values.first(where: { $0.type == .html })?.data else { return html.text }
             return ClipboardHTMLText.readable(data, limit: .max)
         case .appData(let data): return data.pasteText
-        default: return plainText ?? metadata.pasteText
+        default: return plainText ?? pictureWords ?? metadata.pasteText
         }
     }
-    /// Whether a plain-text paste inserts anything, as `plainTextForPaste` is not empty, without
-    /// reading an HTML-only copy in full: its summary is never empty, and the rest only adds to it.
+    var pictureWords: String? {
+        guard isImage, fileURLs.isEmpty else { return nil }
+        let words = recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? nil : words
+    }
+    var isReadingPictureWords: Bool {
+        guard isImage, fileURLs.isEmpty, plainText == nil, case .pending = searchIndex else { return false }
+        return true
+    }
     var hasPlainTextForPaste: Bool {
         if case .html = kind { return true }
         return !plainTextForPaste.isEmpty
     }
     var dateTimeStamp: String { Self.stamp.string(from: capturedAt) }
     var fullDateTimeStamp: String { Self.fullStamp.string(from: capturedAt) }
-    /// What search reads: the title, detail and text, image text, the date, for
-    /// Figma layers the file, editor and site even where the title is cut short,
-    /// and for app data its name and formats.
     var searchText: String {
         var parts = [title, detail, plainText ?? "", recognizedText, fullDateTimeStamp]
         switch kind {
@@ -157,8 +193,9 @@ final class ClipboardEntry {
         if let appData { parts += appData.searchTerms }
         return parts.joined(separator: "\n")
     }
-    func matches(_ query: String) -> Bool {
-        let text = searchText
+    func matches(_ query: String, also extra: String = "") -> Bool {
+        guard !query.isEmpty else { return true }
+        let text = extra.isEmpty ? searchText : searchText + "\n" + extra
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains(String($0)) }
     }
     private static let stamp: DateFormatter = {
@@ -178,7 +215,6 @@ enum ClipboardStagingChange {
     case pickedUp(ClipboardEntry), cancelled(ClipboardEntry), pasted(ClipboardEntry), invalidated
 }
 
-/// A stable traversal of the order at the first shortcut, independent of selection.
 struct ClipboardCycle {
     private var snapshot: [UUID] = []
     private var index = -1

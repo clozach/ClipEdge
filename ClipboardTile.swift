@@ -1,54 +1,41 @@
 import AppKit
 import QuartzCore
 
-/// A drawer row, a square image tile, or a compact row in the history window.
-enum ClipboardTileStyle { case row, image, compact }
+enum ClipboardTileStyle { case row, image, compact, color }
 
-/// One history chip or square image tile; actions stay at its right edge.
 final class ClipboardTile: NSControl {
     let entry: ClipboardEntry
     let style: ClipboardTileStyle
-    /// Its container's keys, which its buttons, help and armed row name.
     let keymap: ClipboardKeymap
     var imageOnly: Bool { style == .image }
+    private var inHistory: Bool { (superview as? ClipboardCanvas)?.home == .search || style == .compact }
     var onPick: (() -> Void)?
-    /// A ⌘-click or ⇧-click: marks rather than picks (multi-select).
     var onMarkClick: ((ClipboardMarkClick) -> Void)?
     var onHover: (() -> Void)?
     var onDelete: (() -> Void)?
     var onOpen: (() -> Void)?
-    /// Its container's maintainer-only asker, which its help names ⌥⌘A from; none for a lone tile.
     var asker: () -> ClipboardPreviewAsker? = { nil }
-    // Selection has exactly one owner. Tiles cannot retain independent hover tint.
     var isChosen: Bool { (superview as? ClipboardCanvas)?.selectedID == entry.id }
     var isAttached: Bool { (superview as? ClipboardCanvas)?.liftedID == entry.id }
-    /// A second ⌘⌫ deletes this row for good; anything else keeps it.
     var isArmed: Bool { (superview as? ClipboardCanvas)?.armedID == entry.id }
-    /// Multi-select, as the list holds it: circles show while it is on, filled on marked cards.
     var marking: ClipboardMarking { (superview as? ClipboardCanvas)?.marking() ?? .off }
     var isMarked: Bool { marking.isMarked(entry.id) }
-    /// Whether this card shows its circle: the state `markReveal` moves to.
     private(set) var showsCircle = false
-    /// 0 to 1 as the circle shows: rows slide their content right by their gutter to reveal it at
-    /// their left, image tiles fade it in at their top-left corner. Drawn, never laid out, so no
-    /// other card moves; animated through `animator()` (Al, 2026-10-12: as in Gmail).
     @objc dynamic var markReveal: CGFloat = 0 { didSet { needsDisplay = true } }
-    /// How far rows slide: the circle's room at their left.
     var markGutter: CGFloat { style == .compact ? 26 : 28 }
-    /// The thumbnail size (Settings, 2026-10-16): a row's picture or symbol at this share of its
-    /// 46 points (the drawer) or 32 (the window); the row grows once the picture needs more.
     var thumbnailScale: CGFloat = 1 { didSet { if thumbnailScale != oldValue { needsDisplay = true } } }
-    /// A row's picture side at `scale`; image tiles have none of their own.
-    static func thumbnailSide(_ style: ClipboardTileStyle, scale: CGFloat) -> CGFloat {
-        ((style == .compact ? 32 : 46) * scale).rounded()
+    static func slotBase(_ style: ClipboardTileStyle) -> CGFloat { style == .compact ? 32 : 46 }
+    static func leadingSide(_ style: ClipboardTileStyle, scale: CGFloat, slot: ClipboardLeadingSlot) -> CGFloat {
+        let base = slotBase(style)
+        return slot.side(thumbnail: base * scale, base: base).rounded()
     }
-    /// A tile's height in a list at `scale`: the drawer's 88 and the window's 44 at 100%.
-    static func rowHeight(_ style: ClipboardTileStyle, scale: CGFloat) -> CGFloat {
-        let side = thumbnailSide(style, scale: scale)
-        return style == .compact ? max(44, side + 12) : max(88, side + 28)
+    static func rowHeight(_ style: ClipboardTileStyle, scale: CGFloat, slot: ClipboardLeadingSlot) -> CGFloat {
+        let side = leadingSide(style, scale: scale, slot: slot)
+        return style == .compact ? max(60, side + 12) : max(101, side + 28)
     }
-    /// How long the slide takes, and whether there is one: Reduce Motion, or a card off screen, shows
-    /// it at once. Fixtures replace the Reduce Motion reading.
+    var leadingSlot: ClipboardLeadingSlot { entry.picture?.isThumbnail == true ? .thumbnail : .icon }
+    var rowHeight: CGFloat { Self.rowHeight(style, scale: thumbnailScale, slot: leadingSlot) }
+    var leadingSide: CGFloat { Self.leadingSide(style, scale: thumbnailScale, slot: leadingSlot) }
     static var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     static func markSlide(onScreen: Bool, reduceMotion: Bool) -> TimeInterval? { onScreen && !reduceMotion ? 0.2 : nil }
     override class func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
@@ -58,14 +45,10 @@ final class ClipboardTile: NSControl {
         switch entry.kind {
         case .figma(let copy): return copy.summary
         case .appData(let data): return data.summary
-        // A picture that is also app data says where it pastes; its facts name the app.
         case .image: return entry.appData == nil ? entry.title : "\(entry.title)\n\(ClipboardAppData.explanation)"
         case .text, .link, .html, .file, .other: return entry.readableText ?? entry.title
         }
     }
-    /// Facts, paths and the date wrap in full; a Figma link, or app data's every
-    /// format, leads them, never cut short. A copy Quick Look is handed as a
-    /// typed file says so after its facts.
     var tooltipDetails: String {
         let leading: [String] = {
             if case .figma(let copy) = entry.kind { return [copy.link.absoluteString] }
@@ -76,9 +59,10 @@ final class ClipboardTile: NSControl {
     }
     var tooltipText: String { "\(tooltipSummary)\n\(tooltipDetails)" }
     private var tracking: NSTrackingArea?
-    /// Delete and Open in Preview, made the first time the card is in the list's view tree: a card
-    /// scrolled far out of view is a dormant shell (2026-10-16), so thousands cost little.
     private var buttons: (delete: NSButton, open: NSButton)?
+    private(set) var pinControls: ClipboardTilePinControls?
+    var pinPressOrigin: NSPoint?
+    weak var dragCanvas: ClipboardCanvas?
 
     init(entry: ClipboardEntry, style: ClipboardTileStyle, keymap: ClipboardKeymap) {
         self.entry = entry
@@ -93,50 +77,57 @@ final class ClipboardTile: NSControl {
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func accessibilityPerformPress() -> Bool { onPick?(); return true }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { pinAccessibilityActions() }
 
-    func refreshEntryPresentation() { needsDisplay = true }
-    /// Said as it is asked, never stored: a dormant card spends nothing on it.
+    func refreshEntryPresentation() { pinControls?.refresh(); needsDisplay = true }
     override func accessibilityLabel() -> String? {
-        isArmed ? armedLabel : isAttached ? "Click here to cancel pickup of \(entry.title)" : "\(entry.title), copied \(entry.fullDateTimeStamp)"
+        if isArmed { return armedLabel }
+        if isAttached { return "Click here to cancel pickup of \(entry.title)" }
+        let name = style == .color ? entry.swatchColor.map { "Color " + ClipboardColor.hexLabel($0) } ?? entry.title : entry.title
+        let status = entry.isUrgent ? ", urgent pin" : entry.isPinned ? ", pinned" : ""
+        return "\(name)\(status), copied \(entry.fullDateTimeStamp)"
     }
-    /// The history window's footer shows its own keys; this legend is the drawer's.
     override func accessibilityHelp() -> String? {
-        style == .compact ? nil : ClipboardTileTooltip.legendText(keymap, asker: asker(), spoken: true)
+        inHistory ? nil : ClipboardTileTooltip.legendText(keymap, asker: asker(), spoken: true)
     }
 
-    /// Joining the list's view tree wakes the card: its buttons are made once, and its selection,
-    /// marks and tooltip catch up.
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
         guard superview != nil else { return }
         if buttons == nil {
-            buttons = (makeButton(image: ClipboardIcons.delete, help: keymap.help("Delete permanently…", .delete),
+            buttons = (makeButton(image: ClipboardIcons.delete, help: keymap.help("Delete permanently…", .delete), key: keymap.key(.delete),
                                   spoken: keymap.spoken(.delete).map { "Delete permanently, \($0)" } ?? "Delete permanently", action: #selector(deleteItem)),
-                       makeButton(image: ClipboardIcons.openInPreview, help: keymap.help("Open in Preview", .open),
+                       makeButton(image: ClipboardIcons.openInPreview, help: keymap.help("Open in Preview", .open), key: keymap.key(.open),
                                   spoken: keymap.spoken(.open).map { "Open in Preview, \($0)" } ?? "Open in Preview", action: #selector(openItem)))
             needsLayout = true
         }
+        if pinControls == nil {
+            let controls = ClipboardTilePinControls(tile: self)
+            addSubview(controls)
+            pinControls = controls
+        }
+        pinControls?.refresh()
         refreshMarking(animated: false)
     }
 
-    private func makeButton(image: NSImage, help: String, spoken: String, action: Selector) -> NSButton {
-        let button = NSButton()
-        button.image = image
-        button.bezelStyle = .regularSquare
-        button.isBordered = true
-        button.imagePosition = .imageOnly
-        button.target = self
-        button.action = action
+    private func makeButton(image: NSImage, help: String, key: ClipboardKeyLabel?, spoken: String, action: Selector) -> NSButton {
+        let button = ClipboardButton("", image: image, shortcut: key, target: self, action: action)
+        if style == .color, let color = entry.swatchColor {
+            button.contentTintColor = NSColor(name: nil) { appearance in
+                ClipboardColor.labelGray(on: color, over: ClipboardTile.swatchBackground(for: appearance))
+            }
+        }
         button.toolTip = help
-        button.setAccessibilityLabel(spoken)
-        button.refusesFirstResponder = true // Canvas exposes these via Space / Delete / Command-O.
+        button.spokenLabel = spoken
+        button.refusesFirstResponder = true
         addSubview(button)
         return button
     }
     override func layout() {
         super.layout()
-        buttons?.delete.frame = NSRect(x: bounds.width - 31, y: 5, width: 26, height: 26)
-        buttons?.open.frame = NSRect(x: bounds.width - 31, y: 34, width: 26, height: 26)
+        let control = ClipboardDesign.Height.control, gap = ClipboardDesign.Gap.related
+        buttons?.delete.frame = NSRect(x: bounds.width - gap - control, y: gap, width: control, height: control)
+        buttons?.open.frame = NSRect(x: bounds.width - gap - control, y: gap + control + gap, width: control, height: control)
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -145,43 +136,43 @@ final class ClipboardTile: NSControl {
         addTrackingArea(tracking!)
     }
     override func mouseEntered(with event: NSEvent) {
+        (superview as? ClipboardCanvas)?.pointerMoved()
         onHover?()
-        // The history window's card already shows the whole item beside its row; while marking, the
-        // card's own tooltip names it (the selection's actions take card info's room).
-        if style != .compact, !marking.isOn { ClipboardTileTooltip.shared.schedule(for: self) }
+        if !inHistory, !marking.isOn { ClipboardTileTooltip.shared.schedule(for: self) }
     }
-    override func mouseExited(with event: NSEvent) { ClipboardTileTooltip.shared.hide(for: self) }
+    func setPinHover(_ overTile: Bool) {
+        guard let canvas = superview as? ClipboardCanvas else { return }
+        canvas.setHover(canvas.hover.forcingRow(entry.id, overTile))
+    }
+    override func mouseExited(with event: NSEvent) { (superview as? ClipboardCanvas)?.pointerMoved(); ClipboardTileTooltip.shared.hide(for: self) }
     override func mouseDown(with event: NSEvent) {
         ClipboardTileTooltip.shared.hide()
+        if beginUrgentPress(event) { return }
         if let click = ClipboardMarkClick(event.modifierFlags), let onMarkClick { onMarkClick(click) } else { onPick?() }
+    }
+    override func mouseDragged(with event: NSEvent) { dragUrgentPin(event) }
+    override func mouseUp(with event: NSEvent) {
+        if endUrgentPress(), bounds.contains(convert(event.locationInWindow, from: nil)) { onPick?() }
     }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil { ClipboardTileTooltip.shared.hide(for: self) }
         super.viewWillMove(toWindow: newWindow)
     }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: style == .compact ? .pointingHand : .openHand) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: inHistory ? .pointingHand : .openHand) }
     @objc private func deleteItem() { ClipboardTileTooltip.shared.hide(); onDelete?() }
     @objc private func openItem() { ClipboardTileTooltip.shared.hide(); onOpen?() }
-    /// The keys that answer an armed row, in its container's labels.
     private var armedKeys: ClipboardHint? { keymap.key(.delete).map(ClipboardDeletion.one.keys(confirm:)) }
-    /// What VoiceOver says of an armed row: which item, the question, and its key in words
-    /// ("Command-Delete again deletes").
     private var armedLabel: String {
         (["\(entry.title).", ClipboardDeletion.one.question] + [armedKeys?.spoken].compactMap { $0 }).joined(separator: " ")
     }
     func refreshSelection() {
         updateActions()
+        pinControls?.refresh()
         setAccessibilitySelected(isChosen)
-        // While circles show, VoiceOver hears each card's circle.
         setAccessibilityValue(marking.isOn ? (isMarked ? "selected" : "not selected") : nil)
-        // While marking, the card or card info that would show a title whole gives way to the
-        // selection's actions, and the circles narrow it further: pointing at a card names it whole.
-        // A dormant card (out of the view tree) gets its tooltip when it joins it.
-        toolTip = superview == nil ? nil : style == .compact ? tooltipText : (marking.isOn && style != .image ? entry.title : nil)
+        toolTip = superview == nil ? nil : inHistory ? tooltipText : (marking.isOn && style != .image ? entry.title : nil)
         needsDisplay = true
     }
-    /// The marks changed: the circle shows or goes, sliding when `animated` and the card is on
-    /// screen without Reduce Motion, and the card says whether it is selected.
     func refreshMarking(animated: Bool) {
         let shows = marking.isOn
         if shows != showsCircle {
@@ -198,62 +189,62 @@ final class ClipboardTile: NSControl {
         refreshSelection()
     }
     private func updateActions() {
-        // Compact rows keep their actions in the window's footer; while marking, the selection's
-        // panel holds them.
-        let hidden = !isChosen || isAttached || style == .compact || marking.isOn
+        let hidden = !isChosen || isAttached || inHistory || marking.isOn
         buttons?.delete.isHidden = hidden
         buttons?.open.isHidden = hidden
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 1, dy: 1)
-        // Image corners touching their square container stay square.
-        let path = imageOnly ? NSBezierPath(rect: rect) : NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
-        NSColor.controlBackgroundColor.setFill()
-        path.fill()
-        if isChosen {
-            NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
-            path.fill()
-        }
-        if showsCircle, isMarked {
-            NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
-            path.fill()
-        }
         defer { drawCircle() }
-        if isAttached {
-            drawText("Click here to cancel", in: NSRect(x: 20 + slide, y: bounds.midY - 9, width: bounds.width - 40 - slide, height: 22), size: 13, color: .secondaryLabelColor)
-            NSColor.separatorColor.setStroke()
-            path.setLineDash([4, 4], count: 2, phase: 0)
-            path.stroke()
-            return
+        let path = imageOnly ? NSBezierPath(rect: rect) : NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
+        if style != .color {
+            NSColor.controlBackgroundColor.setFill()
+            path.fill()
+            if isChosen {
+                NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
+                path.fill()
+            }
+            if showsCircle, isMarked {
+                NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+                path.fill()
+            }
+            if isAttached {
+                let y = style == .image ? bounds.height - 29 : max(24, bounds.midY - 9)
+                drawText("Click here to cancel", in: NSRect(x: 20 + slide, y: y, width: bounds.width - 40 - slide, height: 22), size: 13, color: .secondaryLabelColor)
+                NSColor.separatorColor.setStroke()
+                path.setLineDash([4, 4], count: 2, phase: 0)
+                path.stroke()
+                return
+            }
         }
         switch style {
+        case .color:
+            drawColorSwatch(in: rect)
+            return
         case .image:
             if let image = entry.thumbnail { drawImage(image, in: rect) }
-            // The stamp and the quiet facts share the tile's bottom edge.
             let stampRect = NSRect(x: rect.minX, y: rect.maxY - 36, width: rect.width, height: 36)
             NSColor.controlBackgroundColor.setFill()
             NSBezierPath(rect: stampRect).fill()
             drawText(entry.dateTimeStamp, in: NSRect(x: stampRect.minX + 4, y: stampRect.minY + 4, width: stampRect.width - 8, height: 14), size: 10, color: .labelColor)
             drawText(entry.edgeText, in: NSRect(x: stampRect.minX + 4, y: stampRect.minY + 19, width: stampRect.width - 8, height: 14), size: 10, color: .secondaryLabelColor)
         case .row:
-            let side = Self.thumbnailSide(.row, scale: thumbnailScale), textX = side + 22
+            let side = leadingSide, textX = side + 22
             let iconRect = NSRect(x: 11 + slide, y: 14, width: side, height: side)
             let image = entry.thumbnail ?? ClipboardIcons.drawn(entry.kind.iconName)
             if let color = entry.swatchColor { color.setFill(); NSBezierPath(ovalIn: iconRect).fill() }
             else if let image { drawImage(image, in: iconRect) }
-            drawText(entry.title, in: NSRect(x: textX + slide, y: 10, width: bounds.width - textX - 38, height: 34), size: 13, color: .labelColor)
-            drawText(entry.edgeText, in: NSRect(x: textX + slide, y: 47, width: bounds.width - textX - 38, height: 16), size: 10, color: .secondaryLabelColor, truncation: .byTruncatingMiddle)
-            drawText(entry.dateTimeStamp, in: NSRect(x: textX + slide, y: 66, width: bounds.width - textX - 10 - slide, height: 16), size: 10, color: .secondaryLabelColor)
+            drawText(entry.title, in: NSRect(x: textX + slide, y: 24, width: bounds.width - textX - 38, height: 34), size: 13, color: .labelColor)
+            drawText(entry.edgeText, in: NSRect(x: textX + slide, y: 60, width: bounds.width - textX - 38, height: 16), size: 10, color: .secondaryLabelColor, truncation: .byTruncatingMiddle)
+            drawText(entry.dateTimeStamp, in: NSRect(x: textX + slide, y: 79, width: bounds.width - textX - 10 - slide, height: 16), size: 10, color: .secondaryLabelColor)
         case .compact:
-            let side = Self.thumbnailSide(.compact, scale: thumbnailScale), textX = side + 18
-            // The two lines stay centred on the row as a larger thumbnail makes it taller.
-            let textY = ((bounds.height - 33) / 2).rounded()
+            let side = leadingSide, textX = side + 18
+            let textY = max(24, ((bounds.height - 33) / 2).rounded())
             let textRect = NSRect(x: textX + slide, y: textY, width: bounds.width - textX - 10 - slide, height: 17)
             let edgeRect = NSRect(x: textX + slide, y: textY + 19, width: bounds.width - textX - 10 - slide, height: 14)
             if isArmed {
                 drawText(ClipboardDeletion.one.question, in: textRect, size: 13, color: .systemRed)
-                // Its cap stands taller than the line's letters, so the line gets 2 points either side.
                 armedKeys?.attributed(font: .systemFont(ofSize: 10), color: .systemRed).draw(with: edgeRect.insetBy(dx: 0, dy: -2), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
                 NSColor.systemRed.setStroke()
                 path.lineWidth = 1
@@ -274,20 +265,38 @@ final class ClipboardTile: NSControl {
             path.stroke()
         }
     }
-    /// How far a row's content has slid right for its circle; image tiles never slide.
-    private var slide: CGFloat { style == .image ? 0 : (markReveal * markGutter).rounded() }
-    /// Where the circle sits: in a row's gutter, centred on the row, where its icon starts at rest,
-    /// or 6 points in from an image tile's top-left corner, over the picture.
+    private var slide: CGFloat { style == .image || style == .color ? 0 : (markReveal * markGutter).rounded() }
+    var tipTextAreas: [NSRect] {
+        let rect = bounds.insetBy(dx: 1, dy: 1)
+        func words(_ text: String, _ size: CGFloat, in box: NSRect) -> NSRect {
+            let width = ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width)
+            return NSRect(x: box.minX, y: box.minY, width: min(box.width, width), height: box.height)
+        }
+        if isAttached, style != .color {
+            return [NSRect(x: 20 + slide, y: style == .image ? bounds.height - 29 : max(24, bounds.midY - 9), width: bounds.width - 40 - slide, height: 22)]
+        }
+        switch style {
+        case .color: return [NSRect(x: rect.minX + 8, y: rect.minY + 8, width: max(0, rect.width - 16), height: rect.height - 16)]
+        case .image: return [NSRect(x: rect.minX, y: rect.maxY - 36, width: rect.width, height: 36)]
+        case .row:
+            let textX = leadingSide + 22 + slide, width = bounds.width - textX - 38
+            return [words(entry.title, 13, in: NSRect(x: textX, y: 24, width: width, height: 34)),
+                    words(entry.edgeText, 10, in: NSRect(x: textX, y: 60, width: width, height: 16)),
+                    words(entry.dateTimeStamp, 10, in: NSRect(x: textX, y: 79, width: bounds.width - textX - 10, height: 16))]
+        case .compact:
+            let textX = leadingSide + 18 + slide, textY = max(24, ((bounds.height - 33) / 2).rounded()), width = bounds.width - textX - 10
+            return [words(isArmed ? ClipboardDeletion.one.question : entry.title, 13, in: NSRect(x: textX, y: textY, width: width, height: 17)),
+                    NSRect(x: textX, y: textY + 19, width: width, height: 14)]
+        }
+    }
     var circleFrame: NSRect {
         let size: CGFloat = 18
         switch style {
-        case .image: return NSRect(x: 6, y: 6, width: size, height: size)
+        case .image, .color: return NSRect(x: 6, y: 6, width: size, height: size)
         case .row: return NSRect(x: 11, y: (bounds.midY - size / 2).rounded(), width: size, height: size)
         case .compact: return NSRect(x: 9, y: (bounds.midY - size / 2).rounded(), width: size, height: size)
         }
     }
-    /// Unmarked: a ring on the card's ground. Marked: filled with the accent, a white check.
-    /// It fades in as the content slides away from it.
     private func drawCircle() {
         guard markReveal > 0, let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
@@ -327,5 +336,16 @@ final class ClipboardTile: NSControl {
         paragraph.lineBreakMode = truncation
         (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                               attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color, .paragraphStyle: paragraph])
+    }
+}
+
+extension ClipboardTile: ClipboardTipObstacleSource {
+    var tipObstacles: [ClipboardTipObstacle] {
+        let words = tipTextAreas.map { ClipboardTipObstacle(rect: $0, owner: self, kind: .text) }
+        guard isChosen else { return words }
+        let ring: CGFloat = 3
+        let edges = [NSRect(x: 0, y: 0, width: bounds.width, height: ring), NSRect(x: 0, y: bounds.height - ring, width: bounds.width, height: ring),
+                     NSRect(x: 0, y: 0, width: ring, height: bounds.height), NSRect(x: bounds.width - ring, y: 0, width: ring, height: bounds.height)]
+        return words + edges.map { ClipboardTipObstacle(rect: $0, owner: self, kind: .outline) }
     }
 }

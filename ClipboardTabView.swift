@@ -1,8 +1,5 @@
 import AppKit
 
-/// Tab motion and its two end grips; hover opening belongs to EdgeController. A drag that starts
-/// across the edge slides the drawer open or closed under the pointer (Al, 2026-10-16); one that
-/// starts along it moves the tab, to another edge too.
 final class ClipboardTabView: NSView {
     var onHover: (() -> Void)?
     var onClick: (() -> Void)?
@@ -10,9 +7,7 @@ final class ClipboardTabView: NSView {
     var onInteractionBegan: ((NSPoint) -> Void)?
     var onDrag: ((NSPoint) -> Void)?
     var onResize: ((CGFloat) -> Void)?
-    /// Points the pointer has travelled away from the wall since the press (negative: toward it).
     var onSlide: ((CGFloat) -> Void)?
-    /// The slide let go, moving away from the wall at this many points a second (negative: toward it).
     var onSlideEnded: ((CGFloat) -> Void)?
     var onInteractionEnded: (() -> Void)?
     var edge: ClipboardDockEdge = .right { didSet { refreshHandles() } }
@@ -24,10 +19,8 @@ final class ClipboardTabView: NSView {
     private var draggedEnd: Int?
     private var dragStart = NSPoint.zero
     private var hasDragged = false
-    /// What a drag of the middle does, decided by its first few points of travel.
     private enum Gesture { case undecided, move, slide }
     private var gesture = Gesture.undecided
-    /// The slide's recent travel, for its speed when it lets go.
     private var samples: [(time: TimeInterval, travel: CGFloat)] = []
 
     override init(frame: NSRect) {
@@ -108,7 +101,6 @@ final class ClipboardTabView: NSView {
         }
     }
 
-    /// The pointer's travel since the press, away from the wall the tab sits on.
     private func awayFromWall(_ point: NSPoint) -> CGFloat {
         switch edge {
         case .left: return point.x - dragStart.x
@@ -117,7 +109,6 @@ final class ClipboardTabView: NSView {
         }
     }
 
-    /// Over the last tenth of a second, points a second away from the wall.
     private var slideSpeed: CGFloat {
         guard let first = samples.first, let last = samples.last, last.time > first.time else { return 0 }
         return (last.travel - first.travel) / CGFloat(last.time - first.time)
@@ -126,7 +117,6 @@ final class ClipboardTabView: NSView {
     override func mouseUp(with event: NSEvent) {
         let clicked = !hasDragged
         let slid = gesture == .slide
-        // A pause before letting go is no flick: only travel in the last tenth of a second counts.
         samples.removeAll { event.timestamp - $0.time > 0.1 }
         let speed = slid ? slideSpeed : 0
         gesture = .undecided
@@ -162,8 +152,6 @@ final class ClipboardTabView: NSView {
         for end in [-1, 1] {
             let area = handleRect(end)
             let horizontalTab = edge == .top
-            // Side tabs get horizontal lozenges at the top and bottom. The
-            // pair rotates with a top-docked tab to mark its left/right ends.
             let grip = NSRect(x: area.midX - (horizontalTab ? 2 : 7),
                               y: area.midY - (horizontalTab ? 7 : 2),
                               width: horizontalTab ? 4 : 14, height: horizontalTab ? 14 : 4)

@@ -1,14 +1,9 @@
 import AppKit
 
-/// Where a brief may be written: the vault holding this ClipEdge's source, found
-/// from the maintainer build's publisher tool and nowhere else. Ordinary and
-/// released copies have no tool, so they have no vault and no brief.
 struct ClipboardPreviewBriefVault: Equatable {
     let root: URL
     private static let toolSuffix = ["projects", "clipedge", "src", "tools", "publisher.sh"]
 
-    /// Nil unless the tool sits at <vault>/projects/clipedge/src/tools/publisher.sh
-    /// and that source folder exists.
     init?(publisherTool: URL) {
         let tool = publisherTool.standardizedFileURL
         let components = tool.pathComponents
@@ -20,7 +15,6 @@ struct ClipboardPreviewBriefVault: Equatable {
         guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
         self.root = ancestor
     }
-    /// "amaanah": the vault as Obsidian names it, from its folder.
     var name: String { root.lastPathComponent }
     var projects: URL { root.appendingPathComponent("projects", isDirectory: true) }
     func contract(slug: String) -> URL {
@@ -28,42 +22,32 @@ struct ClipboardPreviewBriefVault: Equatable {
     }
 }
 
-/// One written brief: where it landed and the text to hand an agent.
 struct ClipboardPreviewBriefRecord: Equatable {
     /// "projects/clipedge-preview-iwork/AGENTS.md", as the vault reads it.
     let path: String
     let url: URL
     let obsidianURL: URL
-    /// The whole file after writing, for Copy prompt.
     let prompt: String
-    /// True when the project already existed and gained a request instead.
     let appended: Bool
     var sentence: String { "\(appended ? "Request added to" : "Brief written"): \(path)" }
 }
 
 enum ClipboardPreviewBriefResult: Equatable {
     case written(ClipboardPreviewBriefRecord)
-    /// A plain sentence for the form's place; never a modal.
     case failed(String)
 }
 
-/// Writes briefs into the vault and hands them on: the one object the window's
-/// form and the drawer's form share. Absent in ordinary and released copies.
 struct ClipboardPreviewAsker {
     let vault: ClipboardPreviewBriefVault
     var now: () -> Date = Date.init
-    /// Copy prompt writes here, marked transient so ClipEdge never records it.
     var pasteboard: NSPasteboard = .general
     var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    func write(_ entry: ClipboardEntry, note: String?) -> ClipboardPreviewBriefResult {
-        write(ClipboardPreviewBrief(entry: entry, note: note))
+    func write(_ entry: ClipboardEntry, note: String?, attachments: [PreviewAttachment] = []) -> ClipboardPreviewBriefResult {
+        write(ClipboardPreviewBrief(entry: entry, note: note), attachments: attachments)
     }
 
-    /// True for a ClipEdge brief still open: the alias is its own, and it is not
-    /// completed or abandoned. A closed brief, or another project at its place,
-    /// is left as found.
     static func isOpenBrief(_ text: String, alias: String) -> Bool {
         guard text.hasPrefix("---\n"), let end = text.range(of: "\n---\n") else { return false }
         let lines = text[text.startIndex..<end.lowerBound].split(separator: "\n")
@@ -73,51 +57,58 @@ struct ClipboardPreviewAsker {
         return aliases.contains(alias) && status != "completed" && status != "abandoned"
     }
 
-    /// Creates the project, or appends a request to an open brief at its place;
-    /// past a closed brief or another project there, the brief is written beside
-    /// it, dated. Never overwrites.
-    func write(_ brief: ClipboardPreviewBrief) -> ClipboardPreviewBriefResult {
+    func write(_ brief: ClipboardPreviewBrief, attachments: [PreviewAttachment] = []) -> ClipboardPreviewBriefResult {
         let fm = FileManager.default
         var file = vault.contract(slug: brief.slug)
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: vault.projects.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             return .failed("The vault's projects folder is not at \(vault.projects.path), so no brief was written.")
         }
-        // The slug cannot hold a separator, and this is the check that says so;
-        // every later candidate shares the prefix.
         guard file.standardizedFileURL.path.hasPrefix(vault.projects.standardizedFileURL.path + "/clipedge-preview-") else {
             return .failed("The brief's place is outside the vault's projects folder, so it was not written.")
         }
         let day = Self.day(now())
         var name = "clipedge-preview-\(brief.slug)", appended = false, extra = 0
         while fm.fileExists(atPath: file.path) {
+            guard Self.safeDestination(file, projects: vault.projects) else {
+                return .failed("The brief destination contains a symbolic link, so nothing was written.")
+            }
             if let text = try? String(contentsOf: file, encoding: .utf8), Self.isOpenBrief(text, alias: name) { appended = true; break }
             extra += 1
             let dated = "\(brief.slug)-\(day)" + (extra > 1 ? "-\(extra)" : "")
             name = "clipedge-preview-\(dated)"
             file = vault.contract(slug: dated)
         }
+        var attachmentFolder: URL?
         do {
-            if appended {
-                let handle = try FileHandle(forWritingTo: file)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: Data(brief.request(on: day).utf8))
-            } else {
-                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data(brief.document(on: day, project: name).utf8).write(to: file, options: .withoutOverwriting)
+            guard Self.safeDestination(file, projects: vault.projects) else {
+                return .failed("The brief destination contains a symbolic link, so nothing was written.")
             }
-            let prompt = try String(contentsOf: file, encoding: .utf8)
+            let project = file.deletingLastPathComponent()
+            try fm.createDirectory(at: project, withIntermediateDirectories: true)
+            let saved = try PreviewAttachment.save(attachments, in: project)
+            attachmentFolder = saved.folder
+            let addition = appended ? brief.request(on: day, attachmentLinks: saved.links)
+                : brief.document(on: day, project: name, attachmentLinks: saved.links)
+            let prompt = appended ? try String(contentsOf: file, encoding: .utf8) + addition : addition
+            try Data(prompt.utf8).write(to: file, options: appended ? .atomic : .withoutOverwriting)
             let path = "projects/\(name)/AGENTS.md"
             return .written(ClipboardPreviewBriefRecord(path: path, url: file, obsidianURL: Self.obsidianURL(vault: vault.name, path: path),
                                                         prompt: prompt, appended: appended))
         } catch {
+            if let attachmentFolder { try? fm.removeItem(at: attachmentFolder) }
             return .failed("The brief could not be written to \(file.path): \(error.localizedDescription)")
         }
     }
 
-    /// The brief's text on the clipboard, marked transient: ClipEdge's own
-    /// capture skips it, so the history never shows it.
+    private static func safeDestination(_ file: URL, projects: URL) -> Bool {
+        let base = projects.standardizedFileURL
+        for url in [base, file.deletingLastPathComponent(), file] {
+            if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return false }
+        }
+        return file.standardizedFileURL.path.hasPrefix(base.path + "/")
+    }
+
     @discardableResult
     func copyPrompt(_ record: ClipboardPreviewBriefRecord) -> Bool {
         let item = NSPasteboardItem()
@@ -129,7 +120,6 @@ struct ClipboardPreviewAsker {
 
     func openInObsidian(_ record: ClipboardPreviewBriefRecord) { open(record.obsidianURL) }
 
-    /// obsidian://open?vault=amaanah&file=projects/clipedge-preview-iwork/AGENTS (no .md).
     static func obsidianURL(vault: String, path: String) -> URL {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._/"))
         let note = path.hasSuffix(".md") ? String(path.dropLast(3)) : path
@@ -138,7 +128,6 @@ struct ClipboardPreviewAsker {
         return URL(string: "obsidian://open?vault=\(name)&file=\(file)")!
     }
 
-    /// Today as the vault dates things: 2026-10-11, in the Mac's own time zone.
     static func day(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

@@ -1,26 +1,16 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// Everything a history entry holds, as the pasteboard handed it over: the back
-/// of a flipped card. An overview, then each pasteboard item's flavors in their
-/// stored order, each read as text or as bytes. Nothing here is rendered: HTML,
-/// RTF and the rest are their source text, and the view shows them as plain text.
 struct ClipboardRawData {
-    /// Text past this many bytes is shown in part; Copy still copies all of it.
-    /// 64,000 rather than 65,536 so the note reads "64 KB" in the same decimal
-    /// units as every other size ClipEdge shows (ByteCountFormatter's file style).
     static let textCap = 64_000
-    /// Bytes past this many are left out of the hex dump and counted instead.
     static let dumpCap = 512
 
     struct Row: Equatable {
         let label: String
         let value: String
-        /// A machine string (the fingerprint): set in a fixed-width font, broken anywhere to wrap.
         var isCode = false
     }
 
-    /// The entry as a whole: when it was copied, what it is, how much it holds.
     struct Overview: Equatable {
         let copied: String
         let kind: String
@@ -39,18 +29,13 @@ struct ClipboardRawData {
         }
     }
 
-    /// One type and its bytes, numbered from 1 across the whole entry: Copy ⌥n copies flavor n.
-    /// What it reads as, and its type's name, are worked out the first time they are asked for, so a
-    /// view reads only the flavors it shows (a Finder copy of a thousand files holds a thousand).
     struct Flavor {
         let number: Int
         let type: NSPasteboard.PasteboardType
         let data: Data
         private let reading: ClipboardRawReading
-        /// UTType's name for the type, or ClipEdge's for a browser type it knows; nil for neither.
         var typeDescription: String? { reading.typeDescription }
         var content: ClipboardRawContent { reading.content }
-        /// Whether its content has been read yet (fixtures check what showing reads).
         var isRead: Bool { reading.isRead }
 
         init(number: Int, type: NSPasteboard.PasteboardType, data: Data) {
@@ -60,14 +45,12 @@ struct ClipboardRawData {
             reading = ClipboardRawReading(data: data, type: type)
         }
 
-        /// What follows the type on its header line: its description, size and, for text, encoding.
         var details: [String] {
             var details = typeDescription.map { [$0] } ?? []
             details.append(ClipboardRawData.size(data.count))
             if case .text(let text) = content { details.append(text.encoding.name) }
             return details
         }
-        /// The quiet lines beneath the content: how much is shown, a picture's size.
         var notes: [String] {
             switch content {
             case .empty: return ["Empty: this flavor holds no bytes."]
@@ -75,8 +58,6 @@ struct ClipboardRawData {
             case .bytes(let bytes): return bytes.notes
             }
         }
-        /// Text copies as the whole decoded text, a plain string; bytes as the original data
-        /// under their own type. Nil for an empty flavor: there is nothing to copy.
         var copy: ClipboardRawCopy? {
             switch content {
             case .empty: return nil
@@ -86,7 +67,6 @@ struct ClipboardRawData {
         }
     }
 
-    /// One pasteboard item: "Item 1 of 2" when there are several.
     struct Item {
         let number: Int
         let flavors: [Flavor]
@@ -96,7 +76,6 @@ struct ClipboardRawData {
     let items: [Item]
     var flavors: [Flavor] { items.flatMap(\.flavors) }
 
-    /// Reads nothing yet: each flavor is read when it is first shown or copied.
     init(entry: ClipboardEntry) {
         var number = 0
         items = entry.payloads.enumerated().map { index, payload in
@@ -108,7 +87,6 @@ struct ClipboardRawData {
         overview = Self.overview(of: entry)
     }
 
-    /// The entry as a whole, read afresh: what follows a copy made again, which moves only its time.
     static func overview(of entry: ClipboardEntry) -> Overview {
         Overview(copied: entry.fullDateTimeStamp, kind: kindName(entry), title: entry.title, itemCount: entry.payloads.count,
                  flavorCount: entry.payloads.reduce(0) { $0 + $1.values.count },
@@ -116,9 +94,6 @@ struct ClipboardRawData {
     }
 }
 
-// MARK: Reading a flavor
-
-/// A flavor's reading and its type's name, each worked out once, when first asked for.
 private final class ClipboardRawReading {
     let data: Data
     let type: NSPasteboard.PasteboardType
@@ -144,14 +119,12 @@ private final class ClipboardRawReading {
     }
 }
 
-/// How one flavor reads: nothing, text, or bytes.
 enum ClipboardRawContent: Equatable {
     case empty
     case text(ClipboardRawText)
     case bytes(ClipboardRawBytes)
 }
 
-/// A flavor that reads as text, decoded, and the part of it shown.
 struct ClipboardRawText: Equatable {
     enum Encoding: Equatable {
         case utf8
@@ -170,35 +143,26 @@ struct ClipboardRawText: Equatable {
         }
     }
     let encoding: Encoding
-    /// The byte-order mark's length (0, 2 or 3), never shown or copied.
     let markLength: Int
-    /// All of the text, or the first `ClipboardRawData.textCap` bytes' worth.
     let shown: String
-    /// How many of the flavor's bytes `shown` covers, its mark included.
     let shownBytes: Int
     let totalBytes: Int
 
     var isWhole: Bool { shownBytes >= totalBytes }
-    /// "First 64 KB of 3 MB shown; Copy copies all."
     var capNote: String {
         let shownSize = ByteCountFormatter.string(fromByteCount: Int64(shownBytes), countStyle: .file)
         let totalSize = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
         return "First \(shownSize) of \(totalSize) shown; Copy copies all."
     }
-    /// The whole text, decoded again from the flavor's bytes, for Copy.
     func whole(of data: Data) -> String? {
         String(data: data.dropFirst(markLength), encoding: encoding.stringEncoding)
     }
 }
 
-/// A flavor that does not read as text: the start of its bytes, and a picture's size.
 struct ClipboardRawBytes: Equatable {
-    /// The first `ClipboardRawData.dumpCap` bytes.
     let head: Data
     let totalBytes: Int
-    /// "96 × 64 pixels" for a picture flavor NSImage decodes; nil otherwise.
     let pictureSize: String?
-    /// The type says text, but the bytes are neither UTF-8 nor UTF-16.
     let isUndecodableText: Bool
 
     var remaining: Int { totalBytes - head.count }
@@ -212,15 +176,10 @@ struct ClipboardRawBytes: Equatable {
     }
 }
 
-/// What Copy puts on the clipboard for one flavor, or for a selection in it.
 enum ClipboardRawCopy: Equatable {
-    /// A plain string.
     case text(String)
-    /// The original bytes under their own type, and nothing else.
     case bytes(NSPasteboard.PasteboardType, Data)
 
-    /// Replaces the clipboard's contents. Written to the general pasteboard, it becomes
-    /// the newest history entry the normal way.
     @discardableResult
     func write(to pasteboard: NSPasteboard) -> Bool {
         let item = NSPasteboardItem()
@@ -234,9 +193,6 @@ enum ClipboardRawCopy: Equatable {
 }
 
 extension ClipboardRawData {
-    /// Text when the type says so and the bytes decode, or when undeclared bytes decode
-    /// as UTF-8 (or BOM-led UTF-16) with no control characters beyond tab and line ends.
-    /// Everything else is bytes.
     static func content(of data: Data, type: NSPasteboard.PasteboardType) -> ClipboardRawContent {
         guard !data.isEmpty else { return .empty }
         let declared = isTextual(type)
@@ -248,19 +204,12 @@ extension ClipboardRawData {
                                         isUndecodableText: declared))
     }
 
-    /// Types that hold text by definition: any kind of text (plain, HTML, RTF source, JSON, XML,
-    /// XML property lists), URLs, and the page address a Chromium browser notes.
     static func isTextual(_ type: NSPasteboard.PasteboardType) -> Bool {
         if type == ClipboardFlavors.sourceURL { return true }
         guard let declared = UTType(type.rawValue) else { return false }
         return declared.conforms(to: .text) || declared.conforms(to: .url)
     }
 
-    /// UTF-16 for the UTF-16 text types (host order, little-endian, unless a mark says
-    /// otherwise; the external type defaults to big-endian) and for any data led by a UTF-16
-    /// mark; UTF-8 otherwise. Nil when the bytes are not valid in that encoding. Every byte is
-    /// checked, for validity and for control characters, in one pass that builds nothing; only
-    /// the part shown is decoded (a 30 MB flavor is never copied into a string to be shown).
     private static func decode(_ data: Data, type: NSPasteboard.PasteboardType) -> (text: ClipboardRawText, hasControls: Bool)? {
         let bytes = [UInt8](data.prefix(3))
         let encoding: ClipboardRawText.Encoding
@@ -272,7 +221,6 @@ extension ClipboardRawData {
         else if bytes == [0xEF, 0xBB, 0xBF] { (encoding, mark) = (.utf8, 3) }
         else { (encoding, mark) = (.utf8, 0) }
         let body = data.dropFirst(mark)
-        // Foundation drops a final odd byte of UTF-16 without complaint; that is not text.
         if case .utf16 = encoding, body.count % 2 != 0 { return nil }
         let scanned = scan(body, encoding: encoding)
         guard scanned.valid else { return nil }
@@ -281,8 +229,6 @@ extension ClipboardRawData {
         return (ClipboardRawText(encoding: encoding, markLength: mark, shown: shown, shownBytes: end, totalBytes: data.count), scanned.hasControls)
     }
 
-    /// How many bytes of valid text to show: all of it up to the cap, else the cap
-    /// moved back to the start of a character (a UTF-8 sequence, a UTF-16 surrogate pair).
     private static func shownLength(of body: Data, encoding: ClipboardRawText.Encoding) -> Int {
         guard body.count > textCap else { return body.count }
         var end = textCap
@@ -299,11 +245,6 @@ extension ClipboardRawData {
         return end
     }
 
-    /// Whether `bytes` are valid in `encoding`, as Foundation reads them (UTF-8 by RFC 3629: no
-    /// overlong forms, surrogates or values past U+10FFFF; UTF-16 with every surrogate paired), and
-    /// whether any character is a control character other than tab, line feed and carriage return
-    /// (C0, DEL and C1: the mark of bytes that happen to decode; the joiners inside emoji are format
-    /// characters, not control). One pass over the bytes, building nothing.
     static func scan(_ bytes: Data, encoding: ClipboardRawText.Encoding) -> (valid: Bool, hasControls: Bool) {
         bytes.withUnsafeBytes { raw in
             switch encoding {
@@ -313,7 +254,6 @@ extension ClipboardRawData {
         }
     }
 
-    /// U+0000–U+001F but tab, line feed and carriage return; U+007F–U+009F.
     private static func isControl(_ value: UInt32) -> Bool {
         (value < 0x20 && value != 0x09 && value != 0x0A && value != 0x0D) || (0x7F...0x9F).contains(value)
     }
@@ -328,7 +268,6 @@ extension ClipboardRawData {
                 index += 1
                 continue
             }
-            // The sequence's length and its second byte's range, by its lead byte (Unicode's table 3-7).
             let length: Int, second: ClosedRange<UInt8>
             switch lead {
             case 0xC2...0xDF: (length, second) = (2, 0x80...0xBF)
@@ -342,7 +281,6 @@ extension ClipboardRawData {
             }
             guard index + length <= count, second.contains(bytes[index + 1]) else { return (false, controls) }
             for offset in 2..<length where !(0x80...0xBF).contains(bytes[index + offset]) { return (false, controls) }
-            // C2 80 to C2 9F: U+0080–U+009F, the C1 controls.
             if lead == 0xC2, bytes[index + 1] <= 0x9F { controls = true }
             index += length
         }
@@ -370,7 +308,6 @@ extension ClipboardRawData {
         return (true, controls)
     }
 
-    /// "96 × 64 pixels"; a PDF, which has no pixels, in points.
     private static func pictureSize(_ data: Data) -> String? {
         guard let image = NSImage(data: data) else { return nil }
         if let rep = image.representations.max(by: { $0.pixelsWide * $0.pixelsHigh < $1.pixelsWide * $1.pixelsHigh }),
@@ -381,7 +318,6 @@ extension ClipboardRawData {
         return "\(Int(image.size.width.rounded())) × \(Int(image.size.height.rounded())) points"
     }
 
-    /// Browser types UTType has no name for.
     private static let knownDescriptions: [String: String] = [
         ClipboardFlavors.sourceURL.rawValue: "the page it was copied from",
         "org.chromium.internal.source-rfh-token": "the browser's token for the frame it was copied from",
@@ -392,7 +328,6 @@ extension ClipboardRawData {
         knownDescriptions[type.rawValue] ?? UTType(type.rawValue)?.localizedDescription
     }
 
-    /// What the entry is, in the words its card and tabs use.
     static func kindName(_ entry: ClipboardEntry) -> String {
         let kind: String
         switch entry.kind {
@@ -405,24 +340,15 @@ extension ClipboardRawData {
         case .appData(let data): kind = "App data (\(data.title))"
         case .other: kind = "Clipboard item"
         }
-        // A picture or text that also carries an app's own format says so, as its facts do.
         if case .appData = entry.kind { return kind }
         return entry.appData.map { "\(kind), with \($0.title)" } ?? kind
     }
 
-    /// "24 bytes"; "3 MB (3,000,000 bytes)" once the short form rounds.
     static func size(_ count: Int) -> String {
         let short = ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
         return count < 1_000 ? short : "\(short) (\(count.formatted()) bytes)"
     }
 
-    // MARK: Hex dump
-
-    /// One line per `bytesPerRow` bytes: a four-digit offset, the bytes in hex in groups of
-    /// eight, and the printable ASCII between bars, "." for the rest. A short last line keeps
-    /// its ASCII column in place.
-    ///
-    ///     0000  89 50 4e 47 0d 0a 1a 0a  00 00 00 0d 49 48 44 52  |.PNG........IHDR|
     static func hexDump(_ bytes: Data, bytesPerRow: Int) -> String {
         let row = max(1, bytesPerRow)
         let values = [UInt8](bytes)
@@ -438,7 +364,6 @@ extension ClipboardRawData {
             return String(format: "%04x", offset) + "  " + hex.padding(toLength: hexWidth, withPad: " ", startingAt: 0) + "  |\(ascii)|"
         }.joined(separator: "\n")
     }
-    /// The characters one full line of the dump takes, so a view can choose a row that fits.
     static func hexLineLength(bytesPerRow: Int) -> Int {
         let row = max(1, bytesPerRow)
         return 4 + 2 + hexColumnWidth(bytesPerRow: row) + 2 + row + 2

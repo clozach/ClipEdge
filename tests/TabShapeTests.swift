@@ -14,7 +14,6 @@ import AppKit
         let glass = ClipboardGlassView(frame: .zero)
         let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = glass
-        // Reuse the same native hierarchy, as a dragged tab does when changing walls.
         for edge in [ClipboardDockEdge.right, .left, .top, .right] {
             for expanded in [false, true] {
                 let layout = ClipboardTabGeometry.layout(placement: .init(edge: edge, length: 180),
@@ -32,7 +31,6 @@ import AppKit
                 if let body {
                     check(glass.bodyContent.convert(glass.bodyContent.bounds, to: glass) == body,
                           "\(edge): translated host preserves drawer content placement")
-                    // The free edges carry the width grips (2026-10-16): the inner one at a side, both at the top.
                     let left = glass.edgeGrips.left, right = glass.edgeGrips.right
                     check(left.isHidden == (edge == .left) && right.isHidden == (edge == .right),
                           "\(edge): the grips sit on the drawer's free edges only")
@@ -72,7 +70,6 @@ import AppKit
                 }
             }
         }
-        // The tab calls the window it opens by the name the gear and its title use.
         let help = ClipboardTabView(frame: .zero)
         check(help.toolTip?.hasSuffix("\nSettings ← right-click") == true && help.toolTip?.contains("Reveal Settings") == false
               && help.accessibilityHelp()?.contains("Reveal Settings") == false, "the tab's help names Settings as the gear does")
@@ -82,8 +79,6 @@ import AppKit
         print("PASS: \(assertions) native tab shape/placement assertions (no windows shown)")
     }
 
-    /// Al, 2026-10-16: a drag on the tab that starts across its wall slides the drawer, with the
-    /// speed it lets go at; one that starts along the wall moves the tab, as before.
     static func gestureChecks() {
         let window = NSWindow(contentRect: NSRect(x: 500, y: 300, width: 28, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
         let tab = ClipboardTabView(frame: NSRect(x: 0, y: 0, width: 28, height: 200))

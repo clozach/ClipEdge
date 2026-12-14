@@ -1,8 +1,6 @@
 import AppKit
 import PDFKit
 
-/// Copies from web pages: Figma layers, HTML-only and rich-only text, and a
-/// page's address. Every copy is made up (ClipboardWebCopies); named boards only.
 @main enum WebCopyTests {
     private static var assertions = 0
     private static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -77,7 +75,6 @@ import PDFKit
             check(figma(emptyText)?.elsewhere == .nothing && emptyText.title == design.title, "an empty or blank text flavor is still Figma layers, never Empty text")
         }
 
-        // A copy that carries text reads as that text and keeps what Figma said about it.
         let textLayer = entry(ClipboardWebCopies.figma(text: "  Fixture   caption\n"))
         guard let words = figma(textLayer) else { fatalError("FAIL: a text layer's copy is still Figma layers") }
         check(words.carriedText == "  Fixture   caption\n" && textLayer.title == "Fixture caption" && words.title == "Fixture caption",
@@ -99,7 +96,6 @@ import PDFKit
               && figma(cutWords)?.explanation == "Cut from the file. Paste into Figma to put the layers back; other apps receive their text. Send to › Open in opens a link to the file.",
               "a cut that carries text is titled by it and says it was cut")
 
-        // Variables and copied properties are not layers: no claim about layers or a cut.
         let variable = entry(ClipboardWebCopies.figma(nodes: "", dataType: "variable"))
         check(variable.title == "Figma clipboard data from ClipEdge Fixture Board" && figma(variable)?.layerCount == nil
               && !(figma(variable)?.explanation.contains("cut") ?? true) && figma(variable)?.link.absoluteString == page,
@@ -111,7 +107,6 @@ import PDFKit
         let noType = #"{"fileKey":"\#(key)","editorType":"design","environment":"www.figma.com","selectedNodeData":"1:2|0"}"#
         check(figma(entry(ClipboardWebCopies.figma(figmeta: Data(noType.utf8).base64EncodedString())))?.layerCount == 1, "a description without a dataType reads as layers")
 
-        // Figma writes spaces as hyphens and " - " as "---".
         let dashed = figma(entry(ClipboardWebCopies.figma(slug: "Design-System---v2")))
         check(dashed?.fileName == "Design System - v2" && dashed?.title == "1 Figma layer from Design System - v2", "a file name's ' - ' comes back (\(dashed?.title ?? "nil"))")
         check(figma(entry(ClipboardWebCopies.figma(slug: "A--B")))?.fileName == "A B", "repeated hyphens read as one space")
@@ -126,7 +121,6 @@ import PDFKit
         }
         check(figma(entry(ClipboardWebCopies.figma(editorType: "dev_handoff", source: false)))?.link.query == "node-id=1-2&m=dev", "Dev Mode links open in Dev Mode")
 
-        // Nothing is guessed: a damaged or foreign description is not Figma layers.
         let damaged = entry(ClipboardWebCopies.figma(figmeta: "not-base64-json"))
         check(damaged.kind == .other && damaged.title == "Clipboard item" && damaged.metadata.facts.isEmpty && damaged.metadata.site == "figma.com"
               && damaged.edgeText == "from figma.com" && damaged.plainTextForPaste.isEmpty,
@@ -154,7 +148,6 @@ import PDFKit
         let thousand = figma(entry(ClipboardWebCopies.figma(nodes: many)))
         check(thousand?.layerCount == 1000 && thousand?.link.query == "node-id=188-100", "a 1,000-layer copy, whose description runs past 8 KB, is still Figma layers")
 
-        // The file key is the file's address: it never appears in a description.
         for shown in [String(describing: copy), String(reflecting: copy), "\(design.kind)", String(describing: Mirror(reflecting: design.kind).children.map(\.value))] {
             check(!shown.contains(key), "printing a Figma copy leaves out its file key (\(shown))")
         }
@@ -175,7 +168,6 @@ import PDFKit
         check(text("a < b and 3<4") == "a < b and 3<4", "a less-than sign that opens no tag is text")
         check(text("<p>naïve café 👩‍👩‍👧</p>") == "naïve café 👩‍👩‍👧", "characters beyond ASCII pass through")
         check(text("<!-- never closed <p>lost</p>") == nil && text("") == nil && text("<span></span> &nbsp; <br>") == nil, "nothing readable is no text at all")
-        // A quote opens a value only after '=', as in a browser; an apostrophe in a bare value is just a letter.
         check(text("<p>start</p><img alt=Bob's>visible<p>it's end</p>") == "start\nvisible\nit's end", "an apostrophe in an unquoted value hides nothing")
         check(text("<a href=x title=it's>link</a> more text") == "link more text", "an unquoted value with an apostrophe ends at '>'")
         check(text("<span a = \"x>y\" b='c'>quoted</span>") == "quoted", "a quoted value after '=' and spaces may hold '>'")
@@ -211,7 +203,6 @@ import PDFKit
         guard let rtfd = note.rtfd(from: NSRange(location: 0, length: note.length), documentAttributes: [:]) else { fatalError("FAIL: RTFD fixture") }
         let flat = entry([(.rtfd, rtfd)])
         check(flat.kind == .text && flat.title == "ClipEdge fixture RTFD note", "RTFD alone reads as its text too")
-        // Rich text with a picture, as macOS leaves it on the pasteboard: RTFD alone, no plain text.
         let pictured = NSMutableAttributedString(string: "ClipEdge fixture pictured note")
         let attachment = NSTextAttachment(); attachment.image = NSImage(data: picture)
         pictured.append(NSAttributedString(attachment: attachment))
@@ -233,7 +224,6 @@ import PDFKit
         check(shot.kind == .image && shot.metadata.site == "example.com" && shot.metadata.line.hasSuffix("· from example.com") && !shot.plainTextForPaste.contains("from"),
               "a picture from a page shows its site but never pastes it (\(shot.plainTextForPaste))")
 
-        // A lone address in HTML reads as one, as rich and plain text do; it stays HTML so it pastes as written.
         let address = entry(ClipboardWebCopies.html("<a href=\"https://example.com/html\">https://example.com/html</a>"))
         check(html(address) != nil && address.detail == "example.com" && address.metadata.facts == ["example.com"] && address.plainTextForPaste == "https://example.com/html",
               "an HTML-only address names its site (\(address.detail))")
@@ -257,7 +247,6 @@ import PDFKit
         check(ClipboardBrowserTab.all.includes(design) && !ClipboardBrowserTab.text.includes(design) && !ClipboardBrowserTab.images.includes(design),
               "Figma layers without text are listed under All only")
 
-        // A copy longer than the summary reads: honest counts, and ⌃⌘V reads it all.
         let tail = "ClipEdge fixture end marker"
         let long = "<p>" + String(repeating: "word ", count: (ClipboardHTMLText.summaryLimit / 5) + 10) + tail + "</p>"
         let big = entry(ClipboardWebCopies.html(long))
@@ -268,7 +257,6 @@ import PDFKit
     private static func surfaceChecks() throws {
         let design = entry(ClipboardWebCopies.figma()), page = entry(ClipboardWebCopies.html(ClipboardWebCopies.plainHTML))
         let copy = figma(design)!
-        // Send to: the link opens in apps that open it; text only pastes.
         let materializer = ClipboardMaterializer(root: ClipboardMaterializer.defaultRoot.deletingLastPathComponent().appendingPathComponent("ClipEdge-web-copy-\(UUID().uuidString)"))
         defer { materializer.removeAll() }
         check(ClipboardSendTo.openItems(for: design, materializer: materializer) == [copy.link], "Figma layers open as their link")
@@ -283,7 +271,6 @@ import PDFKit
         check(ClipboardSendTo.targets(opening: [copy.link], sources: sources) == [.open(app: browser, items: [copy.link]), .paste(pid: 42, name: "Notes", app: nil)],
               "Send to offers apps that open the link first, then paste rows")
 
-        // Quick Look gets text, drawn in the current appearance; Preview gets a page. Never HTML.
         let figmaFiles = try materializer.urls(for: design)
         check(figmaFiles.count == 1 && figmaFiles[0].lastPathComponent == "Figma layer.txt", "one Figma layer previews as text, named in the singular")
         let quickCard = (try? String(contentsOf: figmaFiles[0], encoding: .utf8)) ?? ""
@@ -292,7 +279,6 @@ import PDFKit
         }
         check(!quickCard.contains("t=fixture") && !quickCard.contains("viewport"), "Quick Look shows no share token or viewport")
         let opened = try materializer.urls(for: design, forPreviewApp: true)
-        // A long line wraps on the page, so compare without spaces and line breaks.
         func squeezed(_ text: String) -> String { text.filter { !$0.isWhitespace } }
         let card = squeezed(opened.first.flatMap { PDFDocument(url: $0)?.string } ?? "")
         check(opened.count == 1 && opened[0].lastPathComponent == "Figma layer.pdf" && squeezed(quickCard) == card, "⌘O opens the same words as a page in Preview")
@@ -316,7 +302,6 @@ import PDFKit
         try materializer.remove(design)
         check(!FileManager.default.fileExists(atPath: figmaFiles[0].path) && !FileManager.default.fileExists(atPath: opened[0].path), "removing the item removes its text and its page")
 
-        // The history card: a symbol at its own size, the title, the explanation and the link.
         let card2 = ClipboardHistoryCard(frame: NSRect(x: 0, y: 0, width: 420, height: 380))
         card2.show(design); card2.layoutSubtreeIfNeeded()
         check(card2.bodyText.contains(design.title) && card2.bodyText.contains(copy.explanation) && card2.linkText == copy.link.absoluteString,
@@ -334,13 +319,11 @@ import PDFKit
         card2.show(entry([(NSPasteboard.PasteboardType("org.clipedge.fixture-opaque"), Data([1]))])); card2.layoutSubtreeIfNeeded()
         check((card2.imageFrame?.height ?? 999) <= 56 && card2.bodyText.hasPrefix("Clipedge data\n"), "an app's own format is app data, named by its vendor when its label is no word")
 
-        // An item's info: title and explanation, then the link with the facts, in full.
         let tile = ClipboardTile(entry: design, style: .row, keymap: .drawer)
         check(tile.tooltipSummary == copy.summary && tile.tooltipDetails.hasPrefix(copy.link.absoluteString + "\n"), "an item's info explains the layers and gives the link")
         check(ClipboardTile(entry: page, style: .row, keymap: .drawer).tooltipSummary == "ClipEdge fixture & HTML-only copy", "an HTML-only copy's info shows its text")
         check(ClipboardTile(entry: caption, style: .row, keymap: .drawer).tooltipText.hasPrefix("Fixture caption\n" + figma(caption)!.explanation), "a text layer's info shows its words and the explanation")
 
-        // The held magnet: the symbol, title and explanation, whole, within the small magnet.
         for budget in [350.0, 700.0] as [CGFloat] {
             let held = ClipboardAttachmentView.makeHeldPreview(for: design, maximumAttachmentPixels: budget, holdingGlyphHeight: 25)
             held.view.layoutSubtreeIfNeeded()
@@ -391,7 +374,6 @@ import PDFKit
         store.endPlainTextPaste()
         store.cancelStaging()
 
-        // A text layer lends its words; a damaged Figma copy has nothing to lend.
         let captionValues = ClipboardWebCopies.figma(text: "Fixture caption")
         for values in [captionValues, ClipboardWebCopies.figma(figmeta: "not-base64-json")] {
             board.clearContents(); board.writeObjects([ClipboardWebCopies.item(values)]); _ = store.saveNow()
@@ -414,7 +396,6 @@ import PDFKit
         check(reopened.entries.contains { figma($0) != nil && $0.title == layers.title } && reopened.entries.contains { html($0) != nil },
               "saved copies are recognized again at the next launch")
 
-        // The demo's copies, on top of the fixed seed whose order tests and captures use.
         let demoBoard = NSPasteboard.withUniqueName()
         let demo = ClipboardStore(pasteboard: demoBoard, persistenceURL: nil)
         defer { demo.stop(); demoBoard.releaseGlobally() }
@@ -436,7 +417,6 @@ import PDFKit
               "the newest demo copy is the chat reply, and the copies keep fixed, increasing times")
     }
 
-    /// Summaries run on the main thread at every copy and for every saved item at launch.
     private static func timingChecks() {
         var hugeFigma = ClipboardWebCopies.figma()
         let index = hugeFigma.firstIndex { $0.type == .html }!
@@ -452,8 +432,6 @@ import PDFKit
         let htmlSeconds = ProcessInfo.processInfo.systemUptime - started
         check(summary.title.hasPrefix("Fixture paragraph with bold & words.") && htmlSeconds < 1.5, "an 8 MB HTML-only copy is summarized from its first 2 MB quickly (\(htmlSeconds) s)")
 
-        // Skipping a style, script or comment compares bytes in place, allocating nothing per byte
-        // (about 3 ms optimized; these tests build unoptimized, so the bound is loose).
         let styled = ClipboardWebCopies.html("<style>" + String(repeating: "p { color: red; }\n", count: 100_000) + "</style><p>Fixture after style</p>")
         started = ProcessInfo.processInfo.systemUptime
         let afterStyle = ClipboardSummary.make(from: [ClipboardPayload(values: styled)])

@@ -1,7 +1,5 @@
 import AppKit
 
-/// Marketing fixtures only: the original controllers, a named pasteboard, nil persistence,
-/// nil defaults and a private materializer. Capture the actual WindowServer animation.
 @main enum ReadmeCapture {
     static func settle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
@@ -29,6 +27,8 @@ import AppKit
         ground.layer?.backgroundColor = backdrop.backgroundColor!.cgColor
         backdrop.contentView = ground
         backdrop.level = NSWindow.Level(rawValue: 900)
+        backdrop.hidesOnDeactivate = false
+        backdrop.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         backdrop.orderFrontRegardless()
         defer { backdrop.orderOut(nil) }
 
@@ -42,7 +42,7 @@ import AppKit
             board.writeObjects([item]); store.saveNow()
         }
         func text(_ value: String) { copy([(.string, Data(value.utf8))]) }
-        text("Sunday reset: oat cappuccino, flowers, then the 11am mat class.")
+        text("#C93458")
         text("https://example.com/shop/angel-devil-duo")
         text("Maya: angel + devil costumes?? Silver + red boots, tiny bags, rooftop party at 9. I'm so in ✨")
         copy([(.png, photoData)])
@@ -54,12 +54,11 @@ import AppKit
             entry.capturedAt = Date(timeIntervalSince1970: 1792256400 - Double(index * 180))
         }
         let image = store.entries.first { $0.isImage }!
-        let list = store.entries.first { !$0.fileURLs.isEmpty }!
+        let color = store.entries.first { $0.swatchColor != nil }!
         let note = store.entries[0]
         store.cancelStaging()
         image.searchIndex = .ready("")
         settle(2)
-        // Paths and file facts are derived only from our public fictional fixture.
         for entry in store.entries where !entry.fileURLs.isEmpty {
             entry.metadata.paths = ["~/Downloads/Halloween duo — shopping list.pdf"]
         }
@@ -75,12 +74,14 @@ import AppKit
         defer { drawer.stop() }
         let history = ClipboardHistoryController(store: store, paster: paster, previewService: drawer.previewService, panel: historyPanel)
         for panel in [drawerPanel, historyPanel, previewPanel] { panel.level = NSWindow.Level(rawValue: 901) }
-        drawer.sizes = { ClipboardSizes(text: 130, thumbnails: 110, preview: 80) }
-        history.sizes = { ClipboardSizes(text: 120, thumbnails: 110, preview: 80) }
+        func reel(text: Double, thumbnails: Double) -> ClipboardSizes {
+            ClipboardSizes(text: text / ClipboardSizes.textBase, thumbnails: thumbnails / ClipboardSizes.thumbnailBase, preview: 80)
+        }
+        drawer.sizes = { reel(text: 130, thumbnails: 110) }
+        history.sizes = { reel(text: 120, thumbnails: 110) }
         drawer.applySizes()
         history.prepare = { nil }
         history.pickupMagnet = { false }
-        // Native screen region includes the edge and enough room for the history window.
         let capture = NSRect(x: max(frame.minX, frame.maxX - 1000), y: max(frame.minY, frame.maxY - 740), width: min(1000, frame.width), height: min(740, frame.height))
         historyPanel.placement = .centered(NSPoint(x: capture.midX, y: capture.midY))
         previewPanel.placement = .left(capture.minX + 35, midY: capture.midY)
@@ -88,38 +89,25 @@ import AppKit
         let region = "\(Int(capture.minX)),\(Int(topY)),\(Int(capture.width)),\(Int(capture.height))"
         let info: [String: Any] = ["region": region, "fixtureOnly": true,
             "titles": store.entries.map(\.title), "screen": NSStringFromRect(screen.frame),
-            "video": "macOS screencapture; real WindowServer frames; real drawer motion at standard 300ms"]
+            "video": "ScreenCaptureKit, fixture PID only; native windows and drawer motion"]
         try JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]).write(to: root.appendingPathComponent("capture.json"))
-        // Setup happens before recording: useful populated first frame, stable native sizes.
         drawer.show(on: screen, animated: false)
         let input = ReadmeInput(frame: capture, output: root.appendingPathComponent(rehearsing ? "rehearsal.json" : "timeline.json"))
         input.overlay.cursor = NSPoint(x: capture.width - 230, y: 150)
         input.cue("Click Images")
         CGDisplayHideCursor(CGMainDisplayID())
         defer { CGDisplayShowCursor(CGMainDisplayID()); input.panel.orderOut(nil) }
-        let recording = Process()
-        // This defer runs before the cursor/backdrop/window cleanups, including on
-        // an assertion thrown by the input screenplay. Only our recorder is stopped.
-        defer {
-            if recording.isRunning { recording.terminate(); recording.waitUntilExit() }
-        }
-        if !rehearsing {
-            try? FileManager.default.removeItem(at: root.appendingPathComponent("demo-raw.mov"))
-            recording.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            recording.arguments = ["-x", "-v", "-V38", "-R" + region, root.appendingPathComponent("demo-raw.mov").path]
-            try recording.run()
-        }
+        let recording = try rehearsing ? nil : ReadmeRecorder(url: root.appendingPathComponent("demo-raw.mov"),
+                screen: screen, capture: capture, background: backdrop.backgroundColor!.cgColor)
+        try recording?.start()
         input.began = ProcessInfo.processInfo.systemUptime
         let story = ReadmeStory(drawer: drawer, history: history, drawerPanel: drawerPanel, historyPanel: historyPanel,
-                                magnet: magnet, store: store, board: board, image: image, note: note, file: list,
+                                magnet: magnet, store: store, board: board, image: image, note: note, color: color,
                                 photo: photoData, input: input)
         let summary = try story.run()
         try JSONSerialization.data(withJSONObject: info.merging(summary) { _, new in new }, options: [.prettyPrinted, .sortedKeys])
             .write(to: root.appendingPathComponent(rehearsing ? "rehearsal-summary.json" : "capture.json"))
-        if !rehearsing {
-            while recording.isRunning { settle(0.1) }
-            precondition(recording.terminationStatus == 0, "screen recording failed")
-        }
+        try recording?.stop()
         history.close()
     }
 

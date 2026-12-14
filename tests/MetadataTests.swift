@@ -11,7 +11,6 @@ import AppKit
                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             .representation(using: .png, properties: [:])!
     }
-    /// Uncompressed 8-bit mono sound at 8 kHz: one byte per sample.
     private static func wav(seconds: Int) -> Data {
         func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
         let samples = Data(repeating: 0x80, count: 8_000 * seconds)
@@ -75,7 +74,19 @@ import AppKit
         check(link.metadata.facts == ["example.com"], "a link shows its host; nothing is fetched")
         let clip = entry([(.png, picture), (.tiff, Data([0]))], kind: .image)
         check(clip.metadata.facts.first == "40 × 20" && clip.metadata.facts.last == "PNG", "an image entry reads its first picture flavor")
-        check(clip.plainTextForPaste == clip.metadata.line, "an image pastes its facts as plain text")
+        check(clip.plainTextForPaste == clip.metadata.line, "an image with no words read pastes its facts as plain text")
+        clip.searchIndex = .pending
+        check(clip.isReadingPictureWords && clip.plainTextForPaste == clip.metadata.line, "while its words are read, it would still paste its facts")
+        clip.searchIndex = .ready("  \n ")
+        check(!clip.isReadingPictureWords && clip.pictureWords == nil && clip.plainTextForPaste == clip.metadata.line, "a picture read as blank pastes its facts")
+        clip.searchIndex = .ready("\nFerry at noon\nPier 41\n")
+        check(clip.pictureWords == "Ferry at noon\nPier 41" && clip.plainTextForPaste == "Ferry at noon\nPier 41", "a picture with words read in it pastes those words, not its facts")
+        let captioned = entry([(.png, picture), (.string, Data("Caption".utf8))], kind: .image)
+        captioned.searchIndex = .ready("Ferry at noon")
+        check(captioned.plainTextForPaste == "Caption" && !captioned.isReadingPictureWords, "a picture's own text comes before the words read in it")
+        let filed = entry([(.fileURL, Data(pictureURL.absoluteString.utf8))], kind: .image)
+        filed.searchIndex = .ready("Ferry at noon")
+        check(filed.pictureWords == nil && filed.plainTextForPaste.hasPrefix(pictureURL.path), "a Finder picture pastes its path, not the words read in it")
         let file = entry([(.fileURL, Data(pictureURL.absoluteString.utf8))], kind: .file)
         check(file.metadata == ClipboardMetadata(paths: [pictureURL.path]) && file.plainTextForPaste == pictureURL.path, "a Finder item starts with its path before the disk is read")
         let opaque = entry([(NSPasteboard.PasteboardType("com.example.opaque"), Data([9]))], kind: .other, detail: "com.example.opaque")
@@ -83,7 +94,6 @@ import AppKit
         let fixtureOnly = ClipboardMetadata(facts: ["1 format"])
         check(fixtureOnly.pasteText == "1 format", "app data's own facts paste as a line")
 
-        // Copies from web pages, recognized as captured.
         func captured(_ values: ClipboardWebCopies.Values) -> ClipboardEntry {
             let summary = ClipboardSummary.make(from: [ClipboardPayload(values: values)])
             return entry(values.map { ($0.type, $0.data) }, kind: summary.kind, detail: summary.detail)
