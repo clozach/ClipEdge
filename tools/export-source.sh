@@ -18,7 +18,7 @@ if [[ -f "$release_kit_root/tests/ArchiveSecurityTests.swift" ]]; then cp "$rele
 if [[ -f "$release_kit_root/tests/MaintainerFeedTests.swift" ]]; then cp "$release_kit_root/tests/MaintainerFeedTests.swift" "$destination/tests/MaintainerFeedTests.swift"; fi
 if [[ -f "$release_kit_root/tests/MaintainerDestinationTests.swift" ]]; then cp "$release_kit_root/tests/MaintainerDestinationTests.swift" "$destination/tests/MaintainerDestinationTests.swift"; fi
 if [[ -f "$release_kit_root/tests/PublishWatchTests.swift" ]]; then cp "$release_kit_root/tests/PublishWatchTests.swift" "$destination/tests/PublishWatchTests.swift"; fi
-for file in build.sh install.sh install-release.sh update.sh Installer.swift test.sh test-search-editing.sh SearchEditingCapture.swift test-install.sh test-update.sh test-self-update.sh InstallTests.swift UpdateFixture.swift export-source.sh release.sh watch.mjs pin-dock.swift reinstall.sh readme-capture.sh ReadmeCapture.swift ReadmeInput.swift ReadmeStory.swift ReadmeRecorder.swift; do
+for file in build.sh install.sh install-release.sh update.sh Installer.swift test.sh test-search-editing.sh app-running.sh SearchEditingCapture.swift test-install.sh test-update.sh test-self-update.sh InstallTests.swift UpdateFixture.swift export-source.sh release.sh watch.mjs pin-dock.swift reinstall.sh readme-capture.sh ReadmeCapture.swift ReadmeInput.swift ReadmeStory.swift ReadmeRecorder.swift; do
     cp "tools/$file" "$destination/tools/"
 done
 cp docs/pull_request_template.md "$destination/docs/"

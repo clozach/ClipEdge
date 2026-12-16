@@ -28,9 +28,11 @@ enum PublishReview {
 
     static func failure(_ failure: PublishFailure) {
         let alert = NSAlert()
-        alert.messageText = "The release needs attention"
-        alert.informativeText = "Check the release status before trying again. The full details are below."
-        alert.accessoryView = details(failure.localizedDescription)
+        alert.messageText = failure.headline
+        let tail = failure.log.flatMap(logTail)
+        alert.informativeText = [failure.explanation, tail == nil ? "" : "The end of the log is below."]
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if let tail { alert.accessoryView = details(tail) }
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")
         if failure.log != nil { alert.addButton(withTitle: "Show Log in Finder") }
@@ -40,6 +42,17 @@ enum PublishReview {
         if alert.runModal() == .alertSecondButtonReturn, let log = failure.log {
             NSWorkspace.shared.activateFileViewerSelecting([log])
         }
+    }
+
+    /// The last lines of a release log, for the person or agent who has to find the cause.
+    static func logTail(_ log: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 6_000 ? size - 6_000 : 0)
+        let lines = String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self)
+            .split(whereSeparator: \.isNewline).suffix(14)
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     private static func details(_ text: String) -> NSScrollView {

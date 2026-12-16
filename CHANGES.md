@@ -1,7 +1,8 @@
 # What's new in ClipEdge
 
-## 2.3.5
+## 2.3.6
 
+- **Maintainer copy: release failures in plain words.** When a release stops, the dialog opens with what happened and whether anything was published, then the cause in a sentence, then the end of the log.
 - **Finder's own Quick Look in Clipboard History.** Quick Look from the Option–Command–\\ window now opens the same panel Finder uses: drag it, resize it, Share, *Open with …*, page thumbnails down the side of a PDF, and a zip's name, size and date with *Uncompress*. The preview stays open as it takes the keyboard. Arrows browse copies, and Space or Esc returns you to Clipboard History.
 - **Read a copied PDF.** Clipboard History opens PDFs in a page grid. Click any thumbnail or choose Enlarge to read a page. Grid returns to your place. ⇧⌘E switches views. Turn pages with Page Up and Page Down. Use ⇧⌘F to find text in the PDF, Return to move to the next match and ⇧Return to go back. ⌘F still searches clipboard history.
 

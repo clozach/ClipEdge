@@ -122,4 +122,17 @@ enum PublishFailure: LocalizedError, Equatable {
         switch self { case .message: return nil; case .logged(_, let url): return url; case .prepareAgain(_, let url): return url }
     }
     var needsNewCandidate: Bool { if case .prepareAgain = self { return true }; return false }
+
+    /// What the failure dialog says first: the failure's opening sentence, which names what happened.
+    var headline: String {
+        let text = localizedDescription
+        guard let end = text.range(of: ". ") else { return text.hasSuffix(".") ? String(text.dropLast()) : text }
+        return String(text[..<end.lowerBound])
+    }
+    /// The rest of the failure: why, and what to do next. Empty when the headline says it all.
+    var explanation: String {
+        let text = localizedDescription
+        guard let end = text.range(of: ". ") else { return "" }
+        return String(text[end.upperBound...])
+    }
 }

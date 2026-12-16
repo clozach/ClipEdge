@@ -114,6 +114,10 @@ import AppKit
     }
 
     static func wording() {
+        let stopped = PublishFailure.message("tools/test.sh failed, so no release was made. It stopped with: the build needs Node 22.21.1, found 26.4.0. Use that Node.")
+        check(stopped.headline == "tools/test.sh failed, so no release was made", "the failure dialog opens with what happened")
+        check(stopped.explanation == "It stopped with: the build needs Node 22.21.1, found 26.4.0. Use that Node.", "then says why and what to do")
+        check(PublishFailure.message("Offline").headline == "Offline" && PublishFailure.message("Offline.").explanation.isEmpty, "a one-sentence failure is the whole dialog")
         let difference = PublishDifference(latestVersion: "2.3", detail: "This copy differs from release 2.3.")
         check(PublishState.different(difference).presentation.emphasis == .bright, "difference gets bright action")
         check(PublishState.different(difference).presentation.title == "Publish… ⇧⌘P", "without a next version, publish keeps its plain title")

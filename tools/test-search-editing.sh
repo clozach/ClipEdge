@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/release-kit-sources.sh
-if pgrep -f 'Applications/ClipEdge.app/Contents/MacOS/ClipEdge' >/dev/null; then
+source tools/app-running.sh
+if any_running installed_clipedge_pids; then
     echo 'Quit the installed ClipEdge before running this fixture.' >&2
     exit 1
 fi
